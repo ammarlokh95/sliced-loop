@@ -17,6 +17,18 @@ check that finished work really meets its criteria.
   For a service's work, also check that `capabilities/<service>/` was updated.
   Then either set `done`, or send it back to `ready` with the specific gap named
   in the thread. "I'd have done it differently" isn't a gap.
+  - **Verify once.** Your check is the official one. The digest's `Verify:`
+    line says whether the tree changed since the task's commit. If it didn't,
+    the worker's full test run stands: don't run the suite again. If it did,
+    run the full suite once. Either way, record the result in your accepting
+    thread line: `verified <commit>: <test summary>`, and say whose run it was.
+  - **What users see.** A `ui` task that changes what users see needs
+    screenshots at a mobile and a desktop width, named in its thread, or a
+    stated reason they were skipped. Look at them against the criteria and
+    the design. A missing screenshot with no reason is a gap.
+  - **New settings.** If the work reads a new environment variable, it must be
+    in a `.env.example` with a placeholder, and named in the thread. List
+    the new settings in your report.
 - **Newly proposed:** decide whether it's worth doing. Set `ready` with a
   priority, leave it `proposed` for later, or close it with the reason in the
   thread.
@@ -25,6 +37,16 @@ check that finished work really meets its criteria.
 - **An agent with nothing ready:** promote its next proposed task or two to
   `ready`, in the order that makes the project useful earliest. Promote a few
   at a time, not the whole backlog.
+- **Small work skips review.** Whenever you promote a task, mark it
+  `size: small` if it is one file, roughly under 30 lines, with no contract
+  change. Its owner then closes it straight to `done`, with no review round.
+- **Phase end:** nothing is open and the digest lists what finished since the
+  last report. Bring the `## Status` section of `PROJECT.md` up to date. Write
+  the phase report to `<workspace>/reports/<YYYY-MM-DD>-<phase>.md`: what
+  shipped, the new settings a human must set, what's still proposed, and the
+  changes the project's README needs, if any. Propose README edits in the
+  report rather than making them. Then promote the next slice if the backlog
+  has one.
 
 Respect the sovereignty rules in your brief: you judge what and when, never
 how. Bump `updated:` and append a thread line whenever you change a task.
@@ -37,5 +59,9 @@ Then commit, with exactly this and nothing else from git:
 python3 "{{scripts}}/commit.py" supervisor
 ```
 
+If it says workspace commits are off, the project commits its workspace by
+hand. Leave the files as they are; it isn't an incident.
+
 Report in at most five lines: what you accepted, sent back, triaged or
-answered. Don't name agents to dispatch; the loop does that from the board.
+answered, and the path of any report you wrote. Don't name agents to dispatch;
+the loop does that from the board.

@@ -46,9 +46,10 @@ import tasklib  # noqa: E402
 AGENTS = (*tasklib.OWNERS, "research", "supervisor")
 MODEL_FLAG = {"claude": "--model", "opencode": "--model", "codex": "--model",
               "gemini": "--model", "cursor": "--model"}
-RESUME = ("Your own earlier session on this task died mid-task and its claim went stale; its work "
-          "is on disk. Before changing anything, find out how far it got: read the task's thread and "
-          "run your tree's checks (tests, typecheck, lint, build).")
+RESUME = ("Your own earlier session on this task died mid-task (a usage limit, a crash) and its claim "
+          "went stale; its work is on disk. Before changing anything, find out how far it got: read the "
+          "task's thread to its last checkpoint line, run `git status` and `git diff --stat` in your tree "
+          "for half-finished edits, and run your tree's checks (tests, typecheck, lint, build).")
 
 
 # --- headless commands ------------------------------------------------------

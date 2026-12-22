@@ -7,6 +7,9 @@
     tasks.py research [query]      research notes, filtered by title or slug
     tasks.py tick quiet|active [--limit N]
                                    count consecutive idle ticks; says STOP at the limit
+    tasks.py record <agent> "<title>" --note "<what changed, what was run>"
+                                   file a finished fast-path change as a `done` task
+    tasks.py pause on|reported|off the pause flag the tick reads (loop.py --pause sets it too)
 
 `changes` compares the task files against a snapshot and then updates it, so
 each call reports only what is new since the previous call. That keeps a
@@ -19,7 +22,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -97,6 +102,10 @@ def cmd_status(args: argparse.Namespace) -> int:
             print(f"SYNC     tree agent files need regenerating: {'; '.join(why[:2])}{more} — "
                   f"run `agents.py sync`, then restart the harness so it loads them")
 
+    if (p := tasklib.paused()):
+        print(f"PAUSED   since {p['since']}: " + ("the pause report is written; starting the loop lifts it"
+                                                  if p.get("reported") else
+                                                  "in-flight work finishes, nothing new is dispatched"))
     tasks = tasklib.load_tasks()
     if not tasks:
         print("no tasks yet — the sliced-loop plan command turns a brief into a backlog")
@@ -178,6 +187,59 @@ def cmd_tick(args: argparse.Namespace) -> int:
     return 0
 
 
+def next_id(prefix: str) -> str:
+    nums = [int(m.group(1)) for p in tasklib.tasks_dir().glob(f"{prefix}-*.md")
+            if (m := re.match(rf"^{re.escape(prefix)}-(\d+)", p.name))]
+    return f"{prefix}-{max(nums, default=0) + 1:03d}"
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    """A fast-path change, made outside the loop, written up so the history stays whole."""
+    if args.agent not in tasklib.OWNERS:
+        print(f"unknown agent {args.agent!r} — one of: {', '.join(tasklib.OWNERS)}", file=sys.stderr)
+        return 2
+    title = " ".join(args.title.split())
+    note = " ".join(args.note.split())
+    tid = next_id(tasklib.AGENTS[args.agent]["prefix"])
+    slug = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:40].rstrip("-") or "quick-fix"
+    today = date.today().isoformat()
+    path = tasklib.tasks_dir() / f"{tid}-{slug}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tasklib._write_atomic(path, f"""---
+id: {tid}
+title: {title}
+owner: {args.agent}
+status: done
+priority: P3
+size: small
+created: {today}
+updated: {today}
+requested_by: human
+depends_on: []
+---
+
+## Goal
+
+{title}
+
+## Thread
+
+- {today} human: fast path, no supervisor round — {note}
+""")
+    print(f"{tid} recorded as done: {path.relative_to(tasklib.ROOT)}")
+    return 0
+
+
+def cmd_pause(args: argparse.Namespace) -> int:
+    info = tasklib.set_pause(args.state)
+    if args.state == "off":
+        print("pause lifted" if info else "no pause was in force")
+    else:
+        print(f"paused since {info['since']}" + (" — the pause report is written" if info["reported"] else
+                                                  " — finishing in-flight work"))
+    return 0
+
+
 def cmd_research(args: argparse.Namespace) -> int:
     query = " ".join(args.query)
     matches = tasklib.research_files(query)
@@ -227,6 +289,16 @@ def main() -> int:
                       help=f"idle ticks before stopping (default: idle_ticks in config, else "
                            f"{tasklib.IDLE_TICKS}; 0 = never)")
     tick.set_defaults(fn=cmd_tick)
+
+    record = sub.add_parser("record", help="file a finished fast-path change as a done task")
+    record.add_argument("agent")
+    record.add_argument("title")
+    record.add_argument("--note", required=True, help="what changed and which tests were run")
+    record.set_defaults(fn=cmd_record)
+
+    pause = sub.add_parser("pause", help="set the pause flag the tick reads")
+    pause.add_argument("state", choices=["on", "reported", "off"])
+    pause.set_defaults(fn=cmd_pause)
 
     research = sub.add_parser("research", help="research notes, filtered")
     research.add_argument("query", nargs="*")

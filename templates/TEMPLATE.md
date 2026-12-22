@@ -4,6 +4,7 @@ title: short imperative summary
 owner: frontend          # any agent in .sliced-loop.json
 status: proposed         # proposed | ready | in-progress | blocked | review | done
 priority: P2             # P0 urgent · P1 next · P2 normal · P3 someday
+size: normal             # small = one file, ~30 lines, no contract change: the owner closes it to done
 created: 2026-09-20
 updated: 2026-09-20
 requested_by: supervisor # supervisor | research | any agent

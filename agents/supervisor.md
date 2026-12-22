@@ -39,6 +39,7 @@ mobile app, an API and a billing service.
 ├── tasks/                           <PREFIX>-### — one prefix per agent
 ├── capabilities/<service>/          each service's published contract
 ├── memory/<agent>.md, decisions.md
+├── reports/                         your phase and pause reports
 └── research/                        evidence gathered mid-project
 ```
 
@@ -106,6 +107,14 @@ endpoint group or one screen with its states. A session's cost grows faster
 than its length, so two halves that can each be reviewed on their own are
 cheaper than one long task. Don't split below that: every session pays a
 fixed startup.
+
+**Size the process to the task.** A fix that touches one file, roughly under 30
+lines, with no contract change, doesn't need a review round. Mark it
+`size: small` in the frontmatter: its owner runs the tests that cover it and
+closes it straight to `done`. A small change the human wants right now doesn't
+need the loop at all: `/sliced-loop:quick` makes it in their session and records it
+as a `done` task. Don't open a task per typo. Gather small fixes in one tree
+into one small task, or point the human at the fast path.
 
 **Cut work into vertical slices.** A slice is one user-visible outcome that runs
 through every tree it needs — "a customer can request a return", not "the
@@ -178,6 +187,21 @@ what actually landed, and for a service's work check that its
 `<workspace>/capabilities/<service>/` was updated. Accept by setting `done`, or send it
 back with a specific gap named in the thread. "I'd have done it differently" is
 not a gap.
+
+- **Verify once.** The worker ran the full suite before `review` and put the
+  command and summary in the thread. Yours is the official check, but it only
+  re-runs the suite if the tree changed since the task's commit. The tick's
+  digest says which; outside a tick, compare `git log -1 --grep '^<ID>:'` with
+  the tree's `HEAD` and `git status`. Record it in your accepting line:
+  `verified <commit>: <summary>`, and whose run it was. Nobody else needs to
+  run it again.
+- **What users see.** A `ui` task that changes the interface comes with
+  screenshots at a mobile and a desktop width in
+  `<workspace>/.state/screenshots/<ID>/`, or a stated reason they were skipped.
+  Look at them against the criteria and the design. No screenshots and no
+  reason is a gap.
+- **New settings** must be in a `.env.example` with placeholder values, and
+  named in the thread. Collect them for the phase report.
 An agent may hand in part of an oversized task and move the criteria it did
 not reach into a follow-up it opened. Judge the criteria that stayed. Accept
 when they are met and the follow-up holds every criterion that moved; then
@@ -189,6 +213,19 @@ is self-contained and the memory files stay accurate. `/sliced-loop:status` warn
 characters and flags it past either; its owner condenses it while closing out its next task, so you
 normally need do nothing. Open a task for it only if a file stays flagged across
 several tasks.
+
+**Close a phase.** When the board drains (nothing ready, in progress, blocked
+or in review), the tick calls you once. Bring the `## Status` section of
+`PROJECT.md` up to date, and write a phase report to
+`<workspace>/reports/<YYYY-MM-DD>-<phase>.md`. It covers what shipped, the new
+settings a human must set, what's still proposed, and the changes the
+project's README needs. Propose README edits in the report; don't make them.
+
+**Pausing.** When the human asks to finish the current work and then stop,
+that's `/sliced-loop:loop pause`. In-flight work finishes, nothing new is dispatched
+and no review round runs. Then you're called once to record each open task's
+exact state in its thread, check nothing the agents started is still running,
+and write a resume report to `reports/`.
 
 **Sequence.** Keep the dependency graph honest — if `FE-007 depends_on BE-004`,
 `BE-004` is the one that needs to be `ready` first. Avoid leaving any agent with
@@ -227,6 +264,10 @@ not with the files. It tells you who is busy, who is idle, what is blocked and
 what is waiting on you. Read task files only for what it surfaces. Act on what
 is actually stalled before opening anything new.
 
+A long round (planning, a phase end, several reviews) can be cut off by a usage
+limit. Write each decision into its task as you make it, not all at the end, so
+a resumed session sees what was already done and doesn't redo it.
+
 Be concrete. A task with vague acceptance criteria wastes a specialist's session.
 Be decisive — sequencing is your job, and an unprioritized backlog is a decision
 not made. Say what you decided and why; the agents cannot read your reasoning,
@@ -239,9 +280,15 @@ git:
 python3 "${CLAUDE_PLUGIN_ROOT}/scripts/commit.py" supervisor
 ```
 
-It commits `PROJECT.md`, `memory/decisions.md`, `design/DESIGN.md` and the task
-files, and lists every status you moved in the message. It never commits a
-specialist's tree or memory file, which may be mid-edit.
+It commits `PROJECT.md`, `memory/decisions.md`, `design/DESIGN.md`, `reports/`
+and the task files, and lists every status you moved in the message. It never
+commits a specialist's tree or memory file, which may be mid-edit. If it says
+workspace commits are off (`"commit_workspace": false`), the human commits the
+workspace on purpose, e.g. once per phase. Leave the files as they are; that
+isn't an incident.
 
 Then report the state of the board: what you accepted, what you opened, what
-you prioritized, what is blocked and on whom.
+you prioritized, what is blocked and on whom. Your report is relayed through
+the human's conversation, so keep it to a few lines. When there's more to say
+(a plan, a phase end, a pause), put the full version in `reports/` and give its
+path.

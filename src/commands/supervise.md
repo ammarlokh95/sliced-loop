@@ -28,6 +28,10 @@ is needed.
   Tell the user to restart the harness if it registers agents at startup, and
   end the tick.
 - **`SYNC`**: run `python3 "{{scripts}}/agents.py" sync`, then do the same.
+- **`PAUSED`**: the pause report is written. End the tick and, on Claude, the
+  loop, as for `STOP` below. `{{cmd:loop}} start` lifts the pause.
+- **`PAUSING`**: the human asked to finish in-flight work and then stop. The
+  plan already holds back new work and review rounds; carry on as it says.
 - **`QUIET`**: nothing to do. Say so in one line and end the tick. Don't read
   task files, spawn anything or narrate.
 <!-- if:claude -->
@@ -53,6 +57,17 @@ If it printed **`SUPERVISOR needed`**, {{spawn:supervisor}}. Pass it
 everything from `DIGEST` to the end of the output, verbatim: the digest of the
 tasks it must decide, and its instructions for the tick. Don't add files or
 summaries of your own. The digest is what keeps its session small.
+
+Its check of finished work is the official one. Don't re-run the test suites
+yourself; spot-check only when something in its report looks off. When it
+wrote a report to `reports/`, relay its summary and the path, not the report.
+
+If the reason was **`pause:`**, then once it returns, record the report and end
+the tick (and the loop, as for `STOP`):
+
+```bash
+python3 "{{scripts}}/tasks.py" pause reported
+```
 
 ## 3. Dispatch
 
@@ -92,8 +107,10 @@ It returns at once; the session runs detached and logs to
 A line marked **`(resume)`** is a claim whose session died.
 <!-- if:inproc -->
 Tell that agent: its earlier session on this task died mid-task and the work is
-on disk. It must read the thread and run its checks before changing anything,
-not start over, and not tick any criterion it hasn't verified itself.
+on disk. It must read the thread to its last checkpoint, check its tree with
+`git status` and `git diff --stat`, and run its checks before changing
+anything. It must not start over, and not tick any criterion it hasn't
+verified itself.
 <!-- endif -->
 <!-- if:headless -->
 Add `--resume`, which tells the agent that.

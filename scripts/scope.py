@@ -17,6 +17,8 @@ tool call and how it expects to hear "no".
                           <workspace>/capabilities/ except its own (a `service`
                           writes capabilities/<its name>/; a `ui` writes none)
               shell:      may not reference another agent's tree
+              also:       read+write the project root's `.env.example` and
+                          `.env.*.example` (placeholders only, says the brief)
     research  read        <workspace>/   write only <workspace>/research/
 
 Which agent is acting comes from the harness when it can say (Claude Code's
@@ -42,6 +44,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config as cfg_module  # noqa: E402
 
 RESEARCH = "research"
+# The one file outside its tree a source-tree agent may write: the project
+# root's list of settings, so a new one reaches it. Real `.env` files stay out.
+ENV_EXAMPLE = re.compile(r"^\.env(\.[A-Za-z0-9_-]+)?\.example$")
 AGENT_ENV = "SLICED_LOOP_AGENT"
 ROOT_ENVS = ("SLICED_LOOP_ROOT", "CLAUDE_PROJECT_DIR", "GEMINI_PROJECT_DIR")
 
@@ -128,6 +133,9 @@ def decide(agent: str, kind: str, root: Path, *, path: str = "",
             return None
         base = cwd or str(root)
         abs_path = os.path.realpath(path if os.path.isabs(path) else os.path.join(base, path))
+        if agent != RESEARCH and os.path.dirname(abs_path) == os.path.realpath(root) \
+                and ENV_EXAMPLE.match(os.path.basename(abs_path)):
+            return None
         allowed = r[kind]
         if not _under(abs_path, root, allowed):
             return (f"Out of scope: the {agent} agent may {kind} only within {_listing(allowed)}. "

@@ -22,6 +22,15 @@ it is where the tokens went. So:
   with nothing ready while its proposed work waits for triage. When it is
   called, it gets a digest of just those tasks — the sections it needs and the
   thread lines new since the last tick — instead of opening every file.
+- **Verify once.** For work awaiting acceptance, the digest says whether the
+  owner's tree changed since the task's commit. If it didn't, the worker's full
+  test run stands and the supervisor doesn't repeat it.
+- **Phase end.** When nothing is ready, in progress, blocked or in review and
+  tasks were finished since the last phase report, the supervisor is called to
+  bring PROJECT.md's status up to date and write the phase report.
+- **Pause.** While a pause is in force (`loop.py --pause`), only dead claims are
+  resumed and no review round runs. Once nothing is in flight, the supervisor
+  writes the pause report, once.
 
 `plan` advances its own snapshot (separate from `tasks.py changes`, which is
 for humans) unless `--peek`.
@@ -33,6 +42,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -46,6 +56,10 @@ SNAPSHOT = tasklib.state_dir() / "tick.snapshot.json"
 PRESENTED = tasklib.state_dir() / "presented.json"
 SECTION_LINES = 40   # longest a digest section gets before it is cut
 THREAD_TAIL = 6      # thread lines shown for a task the snapshot has not seen
+# The finished tasks the last phase report covered, so the next one reports
+# only what is new.
+PHASE = tasklib.state_dir() / "phase.json"
+OPEN = ("ready", "in-progress", "blocked", "review")
 
 
 # --- reading tasks ----------------------------------------------------------
@@ -139,6 +153,45 @@ def dispatch_list(tasks: list[dict], stale_after: int = tasklib.STALE_AFTER_MINU
     return out
 
 
+def _git(cwd: Path, *args: str) -> str:
+    out = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+def verify_note(t: dict) -> str:
+    """Whether the worker's test run still describes the owner's tree."""
+    tree = tasklib.TREES.get(t["owner"])
+    if tree is None or not tree.is_dir():
+        return ""
+    sha = _git(tree, "log", "-1", "--format=%h", f"--grep=^{re.escape(t['id'])}:", "--", ".")
+    if not sha:
+        return "Verify: no commit for this task found in its tree — run the tests yourself."
+    later = _git(tree, "log", "--oneline", f"{sha}..HEAD", "--", ".").splitlines()
+    dirty = [l for l in _git(tree, "status", "--porcelain", "--untracked-files=all", "--", ".").splitlines()
+             if not (l.startswith("??") and tasklib.tool_state_dir(l[3:]))]
+    if not later and not dirty:
+        return (f"Verify: the tree is unchanged since this task's commit {sha}, so the worker's "
+                f"full test run stands. Don't re-run the suite; cite {sha} and its summary.")
+    why = ", ".join(x for x in (f"{len(later)} later commit(s)" if later else "",
+                                f"{len(dirty)} uncommitted change(s)" if dirty else "") if x)
+    return f"Verify: the tree changed since this task's commit {sha} ({why}) — run the full suite once."
+
+
+def load_phase() -> list[str]:
+    try:
+        return list(json.loads(PHASE.read_text(encoding="utf-8")).get("done", []))
+    except (OSError, ValueError):
+        return []
+
+
+def phase_end(tasks: list[dict]) -> list[dict]:
+    """Tasks finished since the last phase report, once the board has drained."""
+    if any(t["status"] in OPEN for t in tasks):
+        return []
+    reported = set(load_phase())
+    return [t for t in tasks if t["status"] == "done" and t["id"] not in reported]
+
+
 def load_presented() -> dict[str, str]:
     try:
         return json.loads(PRESENTED.read_text(encoding="utf-8"))
@@ -213,8 +266,30 @@ def digest(tasks: list[dict], new_lines: dict[str, list[str]]) -> str:
             label = "New in thread:"
         if fresh and t["why"] != "triage":
             body += [label, *fresh]
+        if t["why"] == "review" and (note := verify_note(t)):
+            body.append(note)
         parts.append("\n".join(body))
     return "\n\n".join(parts)
+
+
+def phase_digest(finished: list[dict], tasks: list[dict]) -> str:
+    waiting = [t for t in tasks if t["status"] == "proposed"]
+    lines = ["### Phase end — the board has drained",
+             f"Finished since the last phase report ({len(finished)}):",
+             *[f"- {t['id']} [{t['owner']}] {t['title']}" for t in tasklib.by_priority(finished)[:30]],
+             *([f"… and {len(finished) - 30} more"] if len(finished) > 30 else []),
+             f"Still proposed: {len(waiting)}"
+             + (" — " + ", ".join(t["id"] for t in tasklib.by_priority(waiting)[:12]) if waiting else "")]
+    return "\n".join(lines)
+
+
+def pause_digest(tasks: list[dict], since: str) -> str:
+    open_ = [t for t in tasklib.by_priority(tasks) if t["status"] in OPEN]
+    lines = [f"### Pause — in force since {since}; nothing is in flight now",
+             "Open tasks to record the state of:",
+             *[f"- {t['id']} [{t['owner']}] {t['status']} · {t['title']}  ({tasklib.tasks_dir().name}/{t['file']})"
+               for t in open_]]
+    return "\n".join(lines if open_ else lines[:1] + ["No open tasks."])
 
 
 def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
@@ -223,6 +298,8 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
     snapshot advances unless `advance=False` — the loop re-plans mid-tick
     without advancing, so what the agents changed is still new next tick."""
     advance = (not peek) if advance is None else advance
+    if not peek:
+        tasklib.record_version()  # usage.py groups sessions by the version that ran them
     tasks = tasklib.load_tasks()
     previous = load_snapshot()
     first_run = previous is None
@@ -265,7 +342,32 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
         tasks = tasklib.load_tasks()
 
     dispatch = dispatch_list(tasks, stale_after)
-    reasons, focus = judgment(tasks, changes, new_lines, dispatch)
+    pause = tasklib.paused()
+    mode, extra = "", ""
+    if pause:
+        # Finish in-flight work only: resume dead claims, start nothing new,
+        # hold every review round. Once nothing is in flight, report once.
+        dispatch = [d for d in dispatch if d["resume"]]
+        reasons, focus = [], []
+        if pause.get("reported"):
+            mode = "paused"
+        elif tasklib.in_flight():
+            mode = "pausing"
+        else:
+            mode = "pause-report"
+            reasons = ["pause: in-flight work has finished — record the state and write the pause report"]
+            extra = pause_digest(tasks, pause.get("since", "?"))
+    else:
+        reasons, focus = judgment(tasks, changes, new_lines, dispatch)
+        if (finished := phase_end(tasks)):
+            mode = "phase-end"
+            reasons.append(f"phase end: {len(finished)} task(s) finished and nothing is open — "
+                           f"update PROJECT.md's status and write the phase report")
+            extra = phase_digest(finished, tasks)
+            if advance and not peek:
+                PHASE.parent.mkdir(parents=True, exist_ok=True)
+                PHASE.write_text(json.dumps({"done": sorted(load_phase() + [t["id"] for t in finished])}),
+                                 encoding="utf-8")
     if advance and not peek:
         save_snapshot(tasks)
         if reasons:
@@ -284,6 +386,7 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
             notices.append(f"SYNC     tree agent files need regenerating ({why[0]}"
                            f"{f' +{len(why) - 1} more' if len(why) > 1 else ''}) — run `agents.py sync`")
 
+    body = "\n\n".join(x for x in (digest(focus, new_lines) if focus else "", extra) if x)
     return {
         "notices": notices,
         "first_run": first_run,
@@ -291,9 +394,10 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
         "auto": auto,
         "dispatch": dispatch,
         "supervisor": reasons,
-        "digest": digest(focus, new_lines) if reasons else "",
+        "mode": mode,
+        "digest": body if reasons else "",
         "waiting_on_human": [t["id"] for t in tasks if tasklib.needs_access(t)],
-        "quiet": not (first_run or changes or auto or dispatch or reasons),
+        "quiet": mode == "paused" or not (first_run or changes or auto or dispatch or reasons),
     }
 
 
@@ -301,9 +405,14 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
 
 def render(p: dict, harness: str | None = None) -> str:
     out = list(p.get("notices", []))
+    mode = p.get("mode", "")
+    if mode == "pausing":
+        out.append("PAUSING  finishing in-flight work; nothing new is dispatched, no review round runs")
+    elif mode == "paused":
+        out.append("PAUSED   the pause report is written — end the loop; `loop start` lifts the pause")
     if p["first_run"]:
         out.append("first tick — now tracking the task files")
-    if p["quiet"]:
+    if p["quiet"] and mode not in ("paused", "pausing"):
         out.append("QUIET    no changes, nothing to dispatch, nothing for the supervisor")
     for c in p["changes"]:
         move = f"{c['from']} -> {c['to']}" if c["kind"] == "MOVED" else c["to"]
@@ -325,7 +434,8 @@ def render(p: dict, harness: str | None = None) -> str:
         if harness:
             import build
             out.append("\n---\nINSTRUCTIONS FOR THE SUPERVISOR:\n")
-            out.append(build.body_for("prompts", "tick", harness, absolute=True).strip())
+            prompt = "pause" if mode == "pause-report" else "tick"
+            out.append(build.body_for("prompts", prompt, harness, absolute=True).strip())
     return "\n".join(out)
 
 

@@ -143,6 +143,25 @@ Don't choose for them. Also mention that agents commit their own work when they
 finish each task, and that `"commit": false` in `.sliced-loop.json` turns that
 off. Nothing is ever pushed.
 
+Ask how the root repository's commits are made. Workspace files (tasks, memory,
+contracts) are committed there by default, once per task. If the user keeps
+that repository's history deliberate, e.g. phase branches or one reviewed
+commit per phase, offer `"commit_workspace": false`. Agents then commit only
+their source trees, and the workspace is left for the user to commit.
+
+**Keep tool state out of the trees' commits.** CLIs leave state folders behind
+(`supabase/.temp/`, `.next/`, `.cache/`, `.turbo/`). `commit.py` skips untracked
+ones and warns, but a `.gitignore` is better. For each tree, check what is
+untracked:
+
+```bash
+git -C <tree> status --short --untracked-files=normal
+```
+
+Propose `.gitignore` lines for the tool-state folders you see, or expect from
+the tree's stack (a Supabase project: `supabase/.temp/` and
+`supabase/.branches/`). Add them only once the user agrees.
+
 ## 5. Make sure the workspace is actually tracked
 
 The workspace defaults to `.claude/sliced-loop/`, which keeps it out of the root

@@ -139,6 +139,7 @@ def load_tasks() -> list[dict]:
             "updated": str(fields.get("updated", "")),
             "requested_by": str(fields.get("requested_by", "")),
             "depends_on": fields.get("depends_on") or [],
+            "size": str(fields.get("size", "")),
             "body": body.strip(),
             "malformed": not fields,
         })
@@ -426,3 +427,102 @@ def record_tick(quiet: bool, limit: int) -> dict:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps({"count": 0 if stop else count}), encoding="utf-8")
     return {"count": count, "limit": limit, "stop": stop, "why": why}
+
+
+# --- tool state ------------------------------------------------------------
+
+# Folders that tools fill with their own state. An untracked file in one is
+# never the agent's work, so it is skipped rather than committed.
+TOOL_STATE = {".temp", ".tmp", ".cache", ".next", ".nuxt", ".svelte-kit", ".turbo", ".parcel-cache",
+              ".expo", ".gradle", ".pytest_cache", ".mypy_cache", ".ruff_cache", "__pycache__",
+              "node_modules", ".venv", "venv", ".nyc_output", ".vercel", ".netlify"}
+TOOL_STATE_PATHS = ("supabase/.branches",)  # state folders whose name alone is too common
+
+
+def tool_state_dir(path: str) -> str:
+    """The tool-state folder holding `path`, relative to its repository, or ''."""
+    parts = path.split("/")[:-1]
+    for i, part in enumerate(parts):
+        if part in TOOL_STATE:
+            return "/".join(parts[:i + 1])
+    for marker in TOOL_STATE_PATHS:
+        at = f"/{path}".find(f"/{marker}/")
+        if at >= 0:
+            return path[:at + len(marker)]
+    return ""
+
+
+# --- pausing ----------------------------------------------------------------
+#
+# "Finish what is in flight, then stop." While paused, the tick dispatches no
+# new task and calls no review round; a dead claim may still be resumed, since
+# that is in-flight work. Once nothing is in flight, the supervisor writes the
+# pause report once, and the loop ends.
+
+def pause_file() -> Path:
+    return state_dir() / "pause.json"
+
+
+def paused() -> dict | None:
+    """The pause in force, or None: {"since": …, "reported": bool}."""
+    try:
+        return json.loads(pause_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def set_pause(state: str) -> dict | None:
+    """`on` starts a pause, `reported` records the pause report, `off` lifts it."""
+    if state == "off":
+        was = paused()
+        pause_file().unlink(missing_ok=True)
+        return was
+    info = paused() or {"since": time.strftime("%Y-%m-%d %H:%M"), "reported": False}
+    if state == "reported":
+        info["reported"] = True
+    pause_file().parent.mkdir(parents=True, exist_ok=True)
+    pause_file().write_text(json.dumps(info), encoding="utf-8")
+    return info
+
+
+def in_flight() -> list[str]:
+    """What is still being worked: live claims, dead claims to resume, running sessions."""
+    out = [t["id"] for t in load_tasks() if t["status"] == "in-progress"]
+    out += [f"{s['agent']} session" for s in running_sessions()]
+    return out
+
+
+# --- the plugin version in use ------------------------------------------------
+#
+# usage.py groups sessions by the plugin version installed when they ran. Each
+# tick notes the version when it differs from the last one noted.
+
+def versions_file() -> Path:
+    return state_dir() / "versions.jsonl"
+
+
+def plugin_version() -> str:
+    try:
+        plugin = Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
+        return str(json.loads(plugin.read_text(encoding="utf-8"))["version"])
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def record_version(version: str | None = None, at: str | None = None, force: bool = False) -> None:
+    version = version or plugin_version()
+    if not version:
+        return
+    path = versions_file()
+    if not force and path.is_file():
+        lines = [l for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        try:
+            if lines and json.loads(lines[-1]).get("version") == version:
+                return
+        except ValueError:
+            pass
+    from datetime import datetime, timezone
+    stamp = at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": stamp, "version": version}) + "\n")

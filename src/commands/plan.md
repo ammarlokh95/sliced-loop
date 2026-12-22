@@ -97,7 +97,9 @@ needed — go straight on.
 >    database setup. Those come first, because everything depends on them.
 >    Size each task for one focused session — an endpoint group, or one screen
 >    with its states. Split a larger one where the halves can each be reviewed
->    on their own, and no further: every session pays a fixed startup.
+>    on their own, and no further: every session pays a fixed startup. A task
+>    that is one file, roughly under 30 lines, with no contract change gets
+>    `size: small`: its owner closes it without a review round.
 > 5. Open tasks in `<workspace>/tasks/` covering the **whole initial scope** as
 >    written in `PROJECT.md` — not just the first slice. Read end to end, the
 >    backlog should show the finished project. Work beyond that initial scope is
@@ -137,13 +139,16 @@ needed — go straight on.
 > supervision tick, a few at a time — `ready` means claimable now, and a board
 > where everything is ready has no priorities in it.
 >
-> Report: the slices you cut the scope into, the tasks you opened with their IDs
-> and one line each, and what you put out of scope.
+> Write the plan to `<workspace>/reports/<YYYY-MM-DD>-plan.md`: the slices you
+> cut the scope into, the tasks you opened with their IDs and one line each,
+> and what you put out of scope. Report the slices in a few lines, plus that
+> path.
 
 ## 4. Report back
 
-Relay the slices, the tasks, and what was put out of scope. The backlog should
-read as the whole initial project — if it obviously does not cover the scope in
+Relay the slices and the report's path; the user can open it for the task
+list and what was put out of scope. Don't paste the report into the chat. The
+backlog should read as the whole initial project — if it obviously does not cover the scope in
 `PROJECT.md`, say so rather than moving on.
 
 Then say plainly that the tasks are `proposed`, and that
