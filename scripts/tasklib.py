@@ -490,3 +490,39 @@ def in_flight() -> list[str]:
     out = [t["id"] for t in load_tasks() if t["status"] == "in-progress"]
     out += [f"{s['agent']} session" for s in running_sessions()]
     return out
+
+
+# --- the plugin version in use ------------------------------------------------
+#
+# usage.py groups sessions by the plugin version installed when they ran. Each
+# tick notes the version when it differs from the last one noted.
+
+def versions_file() -> Path:
+    return state_dir() / "versions.jsonl"
+
+
+def plugin_version() -> str:
+    try:
+        plugin = Path(__file__).resolve().parent.parent / ".claude-plugin" / "plugin.json"
+        return str(json.loads(plugin.read_text(encoding="utf-8"))["version"])
+    except (OSError, ValueError, KeyError):
+        return ""
+
+
+def record_version(version: str | None = None, at: str | None = None, force: bool = False) -> None:
+    version = version or plugin_version()
+    if not version:
+        return
+    path = versions_file()
+    if not force and path.is_file():
+        lines = [l for l in path.read_text(encoding="utf-8").splitlines() if l.strip()]
+        try:
+            if lines and json.loads(lines[-1]).get("version") == version:
+                return
+        except ValueError:
+            pass
+    from datetime import datetime, timezone
+    stamp = at or datetime.now(timezone.utc).isoformat(timespec="seconds")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"at": stamp, "version": version}) + "\n")

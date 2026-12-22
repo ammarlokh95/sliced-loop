@@ -31,6 +31,7 @@ code — so nobody grades their own homework.
   - [When the loop stops](#when-the-loop-stops)
   - [Pausing](#pausing)
   - [Small fixes](#small-fixes)
+  - [Measuring usage](#measuring-usage)
   - [Agents](#agents)
   - [Designs](#designs)
 - [The moving parts](#the-moving-parts)
@@ -205,6 +206,7 @@ Everything else is optional:
 |---------|--------------|
 | `loop` | start, stop, pause or check the background loop (see [The loop](#the-loop)) |
 | `quick` | make a small fix now, with no dispatch or review (see [Small fixes](#small-fixes)) |
+| `usage` | tokens spent and work redone, by version, agent or task (see [Measuring usage](#measuring-usage)) |
 | `status` | who is busy, who is idle, what waits on the supervisor — and on you |
 | `changes` | what moved in the task files since the last check |
 | `board` | drag-and-drop board; a human move outranks the rules |
@@ -373,6 +375,33 @@ as a full task than it's worth. There are two lighter routes:
 - **`size: small`** on a task, set by the supervisor when it triages, lets the
   owner close it straight to `done` after running the covering tests, with no
   review round.
+
+### Measuring usage
+
+`usage` tells you whether a change to the plugin, or to how you run it, made
+things cheaper or more reliable. It reads two sources, with no model involved:
+
+- **Tokens**, from Claude Code's session transcripts. That covers your main
+  session, every in-session agent and every headless session the loop started.
+- **Rework**, from the task files: reviews sent back, extra sessions on one task
+  (resumes and rework), tasks split by their owner, and your own prompts per
+  finished task.
+
+```
+usage report                      # by plugin version (default), or --by agent / --by task
+usage compare 1.3.0 1.4.0         # side by side, with the change and better/worse
+usage mark 1.3.0 --at 2026-12-01  # label sessions from before versions were recorded
+```
+
+Each tick records the installed plugin version when it changes, so sessions
+group by the version that ran them. Your main session is split by the hour, as
+it often spans an upgrade.
+
+Claude Code deletes transcripts after 30 days by default. `usage` keeps what it
+has read in `<workspace>/.state/usage/`, so run it now and then. The figures
+that matter most are tokens per finished task, worker sessions per task, the
+send-back rate and your prompts per finished task. Total tokens mostly track
+how much work was done.
 
 ### Agents
 
@@ -573,6 +602,9 @@ else — the plugin has no dependencies of its own.
 - **Screenshots need a browser tool** in the UI agent's session. Without one,
   the agent says so in the thread and the supervisor accepts on the tests
   alone.
+- **`usage` reads Claude Code transcripts only.** On other harnesses it reports
+  rework but not tokens, and a comparison is only as fair as the work in each
+  period is alike.
 - **`size: small` and `quick` trust the size call.** Nobody reviews that work
   before it lands, so the supervisor keeps both to one file, about 30 lines,
   and no contract change.

@@ -33,6 +33,14 @@ suite runs once per task, and the supervisor's reports stay out of the chat.
   screenshots at 390px and 1440px in `<workspace>/.state/screenshots/<ID>/`, or
   a stated reason they were skipped. The supervisor's acceptance requires
   one or the other.
+- **Usage tracking.** The new `usage` command (`scripts/usage.py`) reports
+  tokens from Claude Code's transcripts, plus rework from the task files: send
+  backs, extra sessions per task, splits, and your prompts per finished task.
+  It groups by plugin version, agent or task, and `usage compare A B` shows
+  two versions side by side. Ticks record the installed version in
+  `.state/versions.jsonl`, and `usage mark` labels earlier periods. What it
+  has read is cached in `.state/usage/`, so it outlives Claude Code's
+  transcript cleanup.
 - **`"commit_workspace": false`.** Agents commit only their source trees and
   leave workspace files for a human to commit, for projects whose root
   repository commits are deliberate. `init` asks.

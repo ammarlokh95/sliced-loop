@@ -63,6 +63,7 @@ The mode is set per harness in `build.HARNESSES`, and the whole design rests on 
 - For each review, `tick.verify_note()` compares the task's commit (`--grep '^<ID>:'`) with the owner tree's `HEAD` and status. The digest then tells the supervisor whether to re-run the suite ("verify once").
 - `phase_end()` calls the supervisor once the board drains (nothing ready, in progress, blocked or in review). `.state/phase.json` records which finished tasks a phase report already covered.
 - `tasklib.paused()` (`.state/pause.json`, set by `loop.py --pause` or `tasks.py pause`) puts the tick in `pausing` mode: resumes only, no supervisor. Once `in_flight()` is empty it's `pause-report`, which sends `src/prompts/pause.md`. After that it's `paused`, which `loop.py` treats as the end of the loop. Starting a loop lifts a reported pause.
+- `plan()` (not peek) calls `tasklib.record_version()`, which appends to `.state/versions.jsonl` when the plugin version changes. `usage.py` groups sessions by it. `usage.py` reads Claude transcripts from `~/.claude/projects/<root with non-alphanumerics as ->/`: top-level files are main or headless sessions, and `*/subagents/*.jsonl` (with `.meta.json` `agentType`) are in-session agents. It dedupes calls by message id and caches the results in `.state/usage/sessions.json`.
 - `.state/presented.json` records the version of each task the supervisor was shown. An unchanged task never re-summons it. Without that, a review it leaves open would call it every tick and the loop would never go idle.
 - `loop.py` runs `plan(peek)` → `plan()` → the supervisor if needed → rounds of `dispatch.run_task` in threads, up to 6 sessions. Mid-tick it re-plans with `advance=False`, so agent changes stay "new" for the next tick.
 - `dispatch.is_native()` decides whether the harness loads the agent by name: Claude via `--agent` (plugin agents as `sliced-loop:<name>`), and OpenCode via `--agent`. Otherwise the rendered brief is sent as the prompt.
@@ -143,6 +144,7 @@ python3 scripts/tick.py plan [--peek] [--harness H] [--json] | next   # one tick
 python3 scripts/tasks.py tick quiet|active [--limit N]   # the idle counter both loops use
 python3 scripts/tasks.py record <agent> "<title>" --note "…"   # the quick fast path's done-task record
 python3 scripts/tasks.py pause on|reported|off             # the pause flag (loop.py --pause|--unpause set it too)
+python3 scripts/usage.py report [--by version|agent|task] | compare A B | mark V --at T   # tokens and rework
 python3 scripts/repos.py status|init [--split-tracked]     # one repository per tree
 python3 scripts/commit.py <agent> [task-id] [--dry-run]    # commit only that agent's files
 python3 scripts/agents.py list|add|sync|migrate            # the tree agents: roster, new tree, harness files, 1.0.x upgrade

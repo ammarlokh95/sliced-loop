@@ -298,6 +298,8 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
     snapshot advances unless `advance=False` — the loop re-plans mid-tick
     without advancing, so what the agents changed is still new next tick."""
     advance = (not peek) if advance is None else advance
+    if not peek:
+        tasklib.record_version()  # usage.py groups sessions by the version that ran them
     tasks = tasklib.load_tasks()
     previous = load_snapshot()
     first_run = previous is None
