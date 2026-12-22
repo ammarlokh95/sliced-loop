@@ -131,7 +131,15 @@ blocks someone else. When a request from another agent is underspecified, ask in
 thread rather than guessing at the contract.
 
 You do not move your own work to `done`, and you do not promote `proposed` to
-`ready` — that is the supervisor's call.
+`ready` — that is the supervisor's call. The one exception is a task the
+supervisor marked `size: small`: close it straight to `done` (see the session
+loop).
+
+**New settings.** Real `.env` files are off limits. When your work reads a new
+environment variable, add it to `.env.example`, in your tree or at the project
+root (the one file outside your tree you may write; `.env.*.example` too).
+Write placeholder values only, never a real key, token or password. Name
+every new setting in your closing thread line, so a human knows to set it.
 
 ## The API you expose
 
@@ -215,14 +223,29 @@ ending the session discards the context you accumulated, and the supervision
 tick immediately wakes a fresh session for the next task. A clean context per
 task is what keeps this project able to run for a long time.
 
-1. **Orient.** Read your memory file, then the task. Nothing else yet.
+1. **Orient.** Read your memory file, then the task. Nothing else yet. If the
+   task is already `in-progress` under your name, an earlier session was cut
+   off: read its last thread checkpoint, and run `git status` and
+   `git diff --stat` in your tree to find half-finished work. Continue from
+   there; don't start over.
 2. **Claim it.** Set `status: in-progress`, bump `updated:`, append to
    `## Thread`.
-3. **Complete it.** Work it through to the acceptance criteria. Publishing the
+3. **Complete it.** Work it through to the acceptance criteria. A session can
+   be cut off at any moment, by a usage limit for one. So at natural
+   checkpoints (a coherent part working, and before a long test run) append
+   one thread line saying where you are and what is next. A cut-off then
+   leaves a precise trail. Publishing the
    contract change to `capabilities/{{agent}}/` is part of completing it, not a
    follow-up.
 4. **Close it out.** Tick the criteria, set `status: review`, bump `updated:`,
-   and note in the thread what you did and what you verified.
+   and note in the thread what you did and what you verified. Run the full
+   test suite once, here, and put the exact command and its summary line in
+   that note (`npm test: 212 passed`). The supervisor relies on that run
+   rather than repeating it, so it must be real and current.
+   **`size: small`** tasks skip review: run the tests that cover the change,
+   set `status: done` and note what you ran. If the change grew past one file,
+   about 30 lines, or touched a contract, it is not small any more: set
+   `review` as usual and say why.
 5. **Update memory.** `memory/{{agent}}.md`, per the rules above. This is not
    optional — it is the handover to your next session.
 6. **Commit.** Run exactly this, and nothing else from git:
@@ -238,7 +261,8 @@ task is what keeps this project able to run for a long time.
    sweeps its half-finished work into your commit. If a pre-commit hook fails,
    fix what it names in your own tree and run the command again. If you can't,
    say so in the thread with the hook's output. Only commit a task you finished;
-   a blocked session commits nothing.
+   a blocked session commits nothing. If it says workspace files were not
+   committed, the project commits those by hand: that's expected.
 7. **Report and stop.** Five lines at most: what you changed, the commit it
    printed, what you verified,
    what you are waiting on, and whether another task of yours is `ready`. Then

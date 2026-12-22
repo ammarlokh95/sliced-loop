@@ -60,6 +60,9 @@ The mode is set per harness in `build.HARNESSES`, and the whole design rests on 
   - It lists the reasons the supervisor is needed: a review, a newly proposed task, a question in a blocked thread, or an agent with nothing ready but proposed work.
 - The supervisor never names agents to dispatch. It steers through status and priority, and `tick.next` re-reads the board after it.
 - The supervisor gets `digest()`: only the relevant sections plus the thread lines new since the snapshot. `src/prompts/tick.md` holds its instructions and is rendered with absolute paths, because the prompt is sent as text.
+- For each review, `tick.verify_note()` compares the task's commit (`--grep '^<ID>:'`) with the owner tree's `HEAD` and status. The digest then tells the supervisor whether to re-run the suite ("verify once").
+- `phase_end()` calls the supervisor once the board drains (nothing ready, in progress, blocked or in review). `.state/phase.json` records which finished tasks a phase report already covered.
+- `tasklib.paused()` (`.state/pause.json`, set by `loop.py --pause` or `tasks.py pause`) puts the tick in `pausing` mode: resumes only, no supervisor. Once `in_flight()` is empty it's `pause-report`, which sends `src/prompts/pause.md`. After that it's `paused`, which `loop.py` treats as the end of the loop. Starting a loop lifts a reported pause.
 - `.state/presented.json` records the version of each task the supervisor was shown. An unchanged task never re-summons it. Without that, a review it leaves open would call it every tick and the loop would never go idle.
 - `loop.py` runs `plan(peek)` → `plan()` → the supervisor if needed → rounds of `dispatch.run_task` in threads, up to 6 sessions. Mid-tick it re-plans with `advance=False`, so agent changes stay "new" for the next tick.
 - `dispatch.is_native()` decides whether the harness loads the agent by name: Claude via `--agent` (plugin agents as `sliced-loop:<name>`), and OpenCode via `--agent`. Otherwise the rendered brief is sent as the prompt.
@@ -88,6 +91,9 @@ The mode is set per harness in `build.HARNESSES`, and the whole design rests on 
 - Agents commit only through `scripts/commit.py <agent> [task-id]`. It builds an explicit file list of what the agent owns, groups it by the repository holding each file, and commits each group with `git commit --only -- <files>`.
   - That's what keeps concurrent agents out of each other's commits in the shared workspace repository. Don't replace it with `git add -A`/`-a`.
   - It retries on git lock errors (`LOCK_ERRORS`). Concurrent commits to one repository really do hit `cannot lock ref 'HEAD'`.
+  - `"commit_workspace": false` limits tree agents to their tree and makes the supervisor and research commits no-ops.
+  - Untracked files in tool-state folders (`tasklib.tool_state_dir()`) are skipped with a warning, never committed.
+  - A tree agent's commit also carries the root `.env.example`/`.env.*.example`, the one file outside its tree that `scope.py` lets it write (`ENV_EXAMPLE`).
   - The message comes from the task file, never the command line. An agent-supplied message could contain the other tree's directory name and trip the shell scope check.
   - It never pushes. `"commit": false` in config disables it.
 
@@ -115,6 +121,7 @@ The mode is set per harness in `build.HARNESSES`, and the whole design rests on 
 - Tasks are Markdown files in `<workspace>/tasks/` with frontmatter. The parser is a small hand-rolled YAML subset: scalars, inline `[a, b]` lists and `#` comments. It is not a YAML library, so don't introduce syntax it can't read.
 - `STATUSES` are `proposed → ready → in-progress → blocked → review → done`. `OWNERS` (and `AGENTS`, `TREES`) come from the config. Use `contract_dir()`/`memory_file()` rather than building those paths.
 - An unknown status is read as `proposed`.
+- The optional `size: small` field lets the owner close a task straight to `done`. `tasks.py record` writes one for the `quick` fast path.
 - Writes are atomic (`_write_atomic`). `move_task` sets `status:` and `updated:` and appends a manual-override line to `## Thread`. The board uses it.
 - `claim_liveness` marks an `in-progress` task **STALE** when neither the task file nor anything in the owner's tree has been modified for `STALE_AFTER_MINUTES` (45). `SKIP_DIRS` are ignored in that check. STALE means the session died and the task must be re-dispatched. It must never be treated as BUSY.
 - Runtime state goes only in `<workspace>/.state/` (`state_dir()`), which init gitignores. Anything new the tooling produces at run time belongs there.
@@ -131,9 +138,11 @@ python3 scripts/config.py [key]                   # print the resolved config
 python3 scripts/build.py [--check | <harness>…]   # render src/ (Claude to the root, others to dist/)
 python3 scripts/install.py <harness> [--project DIR] [--uninstall]
 python3 scripts/dispatch.py --harness H <agent> <task-id> [--resume BRIEF] [--wait]
-python3 scripts/loop.py --harness H [--every 15m] [--idle-ticks N] [--once]
+python3 scripts/loop.py --harness H [--every 15m] [--idle-ticks N] [--once] | --pause | --unpause
 python3 scripts/tick.py plan [--peek] [--harness H] [--json] | next   # one tick's plan / who to dispatch
 python3 scripts/tasks.py tick quiet|active [--limit N]   # the idle counter both loops use
+python3 scripts/tasks.py record <agent> "<title>" --note "…"   # the quick fast path's done-task record
+python3 scripts/tasks.py pause on|reported|off             # the pause flag (loop.py --pause|--unpause set it too)
 python3 scripts/repos.py status|init [--split-tracked]     # one repository per tree
 python3 scripts/commit.py <agent> [task-id] [--dry-run]    # commit only that agent's files
 python3 scripts/agents.py list|add|sync|migrate            # the tree agents: roster, new tree, harness files, 1.0.x upgrade
@@ -154,4 +163,4 @@ These run against whatever project `CLAUDE_PROJECT_DIR` or the cwd resolves to. 
   1. Run `/plugin marketplace add /path/to/sliced-loop`, then `/plugin install sliced-loop@sliced-loop`.
   2. Run `/sliced-loop:init` in a target repo.
   3. **Restart Claude Code.** Agents, hooks and commands load only at startup.
-- The agent briefs and command prompts are the product, as much as the scripts are. When you change a rule, update every file that states it. Rules like one task per session, STALE handling, contracts being writable only by their service, and memory compaction at 80/100 lines or 10k/12k characters, and the worker context budget, appear in `src/agents/*.md`, `src/roles/*.md`, `src/commands/supervise.md`, `templates/workspace-README.md` and `README.md`. The headless path repeats some of them in code: the resume brief in `dispatch.py` and the "has work" rule in `loop.py`.
+- The agent briefs and command prompts are the product, as much as the scripts are. When you change a rule, update every file that states it. Rules like one task per session, STALE handling, contracts being writable only by their service, memory compaction at 80/100 lines or 10k/12k characters, the worker context budget, `size: small`, verifying once, UI screenshots, `.env.example` settings, checkpoint lines and reports in `reports/` appear in `src/agents/*.md`, `src/roles/*.md`, `src/commands/supervise.md`, `templates/workspace-README.md` and `README.md`. The headless path repeats some of them in code: the resume brief in `dispatch.py` and the "has work" rule in `loop.py`.

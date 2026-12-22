@@ -29,6 +29,8 @@ code — so nobody grades their own homework.
   - [Cursor](#cursor)
   - [The loop](#the-loop)
   - [When the loop stops](#when-the-loop-stops)
+  - [Pausing](#pausing)
+  - [Small fixes](#small-fixes)
   - [Agents](#agents)
   - [Designs](#designs)
 - [The moving parts](#the-moving-parts)
@@ -80,7 +82,14 @@ not guessed.
 
 **Nobody accepts their own work.** The supervisor decides what and when;
 specialists decide how. It can reject a task as not worth doing — not an
-implementation it would have written differently.
+implementation it would have written differently. Its check is the official
+one, and tests run once: it re-runs the worker's suite only if the tree changed
+since the task's commit. UI work that changes what users see comes with
+screenshots at a phone and a desktop width.
+
+**Process sized to the task.** A one-file fix marked `size: small` skips the
+review round, and `quick` makes a small fix in your own session with no loop at
+all. Either way it is recorded as a task.
 
 **A commit per task.** Each agent commits its own work when it finishes a task:
 code to its tree's own repository, and workspace files to the root's. A commit
@@ -92,7 +101,11 @@ was learned carries in a per-agent memory file, condensed by its owner past
 
 **Dead sessions recovered.** A claim nothing has touched for longer than a
 session runs is re-dispatched as a resume. Otherwise one rate limit strands a
-task forever while every tick reports success.
+task forever while every tick reports success. Agents leave a checkpoint line in
+the thread as they go, so a resume picks up where the last session stopped.
+
+**Reports on disk, not in your chat.** Plans, phase ends and pauses are written
+to `<workspace>/reports/`; you get a few lines and the path.
 
 **Designs, or a request for access.** Point it at a Figma file or a Claude
 artifact, and the UI agent builds from the frame the task names. If it can't
@@ -190,7 +203,8 @@ Everything else is optional:
 
 | command | what it does |
 |---------|--------------|
-| `loop` | start, stop or check the background loop (see [The loop](#the-loop)) |
+| `loop` | start, stop, pause or check the background loop (see [The loop](#the-loop)) |
+| `quick` | make a small fix now, with no dispatch or review (see [Small fixes](#small-fixes)) |
 | `status` | who is busy, who is idle, what waits on the supervisor — and on you |
 | `changes` | what moved in the task files since the last check |
 | `board` | drag-and-drop board; a human move outranks the rules |
@@ -276,6 +290,8 @@ your conversation, and keeps going after the chat ends:
 | `start <every>` | with that time between ticks: `90s`, `10m`, `1h` |
 | `start <every> <idle-ticks>` | …and stop after that many idle ticks in a row; `0` never stops |
 | `stop` | stop it; a running tick finishes first |
+| `pause` | finish the current tasks, write a resume report, then stop (see [Pausing](#pausing)) |
+| `unpause` | call a pause off before it completes |
 | `status` | whether it's running, its settings, and its latest tick lines |
 
 For example, `/sliced-loop:loop start 10m 8`. It's the same as running
@@ -289,9 +305,12 @@ is needed:
 2. **Mechanical moves.** The script sets tasks whose dependencies are done back
    to `ready`.
 3. **Supervisor, only if needed.** Needed means work awaiting acceptance, a new
-   proposal, a question, or an agent with nothing ready. It gets a digest of
-   just those tasks, not the files. It isn't asked again about a task that
-   hasn't changed since.
+   proposal, a question, an agent with nothing ready, or the end of a phase
+   (nothing left open). It gets a digest of just those tasks, not the files.
+   For work awaiting acceptance, the digest says whether the tree changed since
+   the task's commit, so it knows whether to re-run the tests. It isn't asked
+   again about a task that hasn't changed since. At a phase end it updates
+   `PROJECT.md`'s status and writes a phase report.
 4. **Dispatch.** The script gives each idle agent its highest-priority ready
    task, in its own fresh headless session, all at once. When they finish,
    the next round goes out, up to six sessions a tick.
@@ -328,6 +347,32 @@ To change the limit:
 
 `0` means never stop. The command line wins over the config, and the config
 wins over the default of 5.
+
+### Pausing
+
+`loop pause` means "finish the current tasks, then stop":
+
+1. From the next tick, no new task is dispatched and no review round runs.
+   Sessions already running finish, and a dead claim is still resumed.
+2. Once nothing is in flight, the supervisor runs once. It records each open
+   task's exact state in its thread and checks that nothing the agents started
+   is still running (servers, test containers). Then it writes a resume report
+   to `<workspace>/reports/`.
+3. The loop stops. `loop start` lifts the pause and carries on. `loop unpause`
+   calls the pause off before it completes.
+
+### Small fixes
+
+A one-file change of roughly under 30 lines, with no contract change, costs more
+as a full task than it's worth. There are two lighter routes:
+
+- **`quick <agent> "<change>"`** makes the edit in your own session, runs the
+  tests that cover it and commits it. It also records the change as a `done`
+  task (`tasks.py record`), so the history stays whole. It refuses when that
+  agent is mid-task, or when the change isn't small.
+- **`size: small`** on a task, set by the supervisor when it triages, lets the
+  owner close it straight to `done` after running the covering tests, with no
+  review round.
 
 ### Agents
 
@@ -428,7 +473,9 @@ Runtime state (the tick snapshot, anything cached later) goes in
 
 `harnesses` lists where agent files are generated; `agents.py sync --harness X`
 adds one. Other optional keys: `idle_ticks` (see [When the loop stops](#when-the-loop-stops)),
-`commit: false` to stop agents committing, and `headless` (see [The loop](#the-loop)).
+`commit: false` to stop agents committing, `commit_workspace: false` to commit
+only the trees (see [Repositories and commits](#repositories-and-commits)), and
+`headless` (see [The loop](#the-loop)).
 
 Any layout works, as long as no tree sits inside another or inside the
 workspace. The hook, the CLI, the board and every agent brief read this file
@@ -466,6 +513,15 @@ supervisor agents commit their workspace files the same way.
 agent holds git's lock, and runs pre-commit hooks rather than skipping them.
 Nothing is ever pushed.
 
+It never sweeps in an untracked tool-state folder, such as `supabase/.temp/`,
+`.next/`, `.cache/` or `node_modules/`. It skips the folder and prints the
+`.gitignore` line to add, and `init` offers those lines up front.
+
+Real `.env` files are off limits to every agent. The one file outside its tree
+an agent may write is the project root's `.env.example` (or `.env.*.example`),
+with placeholder values only. That way a new setting reaches it, and the agent
+names the setting in its closing thread line.
+
 A few cases differ:
 - **An existing monorepo.** If the root repository already tracks a tree,
   `init` asks before splitting it out. Splitting removes the tree from the root
@@ -473,6 +529,9 @@ A few cases differ:
   one repository, agents still commit only their own files in it.
 - **A project inside a larger repository.** It uses that repository for the
   workspace.
+- **Deliberate root commits.** If you commit the root repository by hand, say
+  once per phase, set `"commit_workspace": false`. Agents then commit only
+  their trees, and the workspace files wait for you.
 - **Turning commits off.** Set `"commit": false` in `.sliced-loop.json`.
 
 ## What it creates
@@ -486,6 +545,7 @@ A few cases differ:
 ├── capabilities/       <service>/ — each service's published contract
 ├── memory/             <agent>.md per agent · decisions.md
 ├── design/             DESIGN.md — where the designs live, and how to reach them
+├── reports/            the supervisor's plan, phase and pause reports
 └── research/           findings, with sources
 ```
 
@@ -510,6 +570,12 @@ else — the plugin has no dependencies of its own.
   against those CLIs yet. The OpenCode and Gemini output loads in their CLIs.
 - **Acceptance is only as good as the criteria** written into the task. Vague
   criteria, vague acceptance.
+- **Screenshots need a browser tool** in the UI agent's session. Without one,
+  the agent says so in the thread and the supervisor accepts on the tests
+  alone.
+- **`size: small` and `quick` trust the size call.** Nobody reviews that work
+  before it lands, so the supervisor keeps both to one file, about 30 lines,
+  and no contract change.
 
 ## Upgrading
 

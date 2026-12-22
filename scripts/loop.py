@@ -4,6 +4,7 @@
     loop.py --harness H [--every 15m] [--idle-ticks N] [--once]      run in this terminal
     loop.py --harness H [--every 15m] [--idle-ticks N] --detach      start in the background
     loop.py --stop | --status                                         for a running loop
+    loop.py --pause | --unpause       finish in-flight work, report, then stop / call that off
 
 `--detach` is what the loop command uses from chat: the loop runs on after the
 chat session ends, logging to <workspace>/.state/logs/loop.log.
@@ -26,6 +27,12 @@ The loop ends itself after N consecutive idle ticks (default 5, or `idle_ticks`
 in .sliced-loop.json; `--idle-ticks 0` never stops). A tick is idle only when it
 had nothing to do and no agent is mid-task, so a long task does not end the
 loop under it. Anything that moves resets the count.
+
+`--pause` is "finish the current tasks, then stop". From the next tick, no new
+task is dispatched and no review round runs; dead claims are still resumed.
+Once nothing is in flight, the supervisor records the state of every open task
+in its thread, checks nothing is left running, and writes a resume report to
+<workspace>/reports/. Then the loop ends. Starting it again lifts the pause.
 
 Ctrl-C stops the loop; a tick already running is allowed to finish.
 """
@@ -73,16 +80,20 @@ def run_round(harness: str, todo: list[dict]) -> list[str]:
         return list(pool.map(one, todo))
 
 
-def tick(harness: str) -> tuple[bool, str]:
-    """(quiet, summary)."""
+def tick(harness: str) -> tuple[bool, str, bool]:
+    """(quiet, summary, whether the loop should end now)."""
     look = tickmod.plan(peek=True)
     human = look["waiting_on_human"]
     note = f"  ·  waiting on a human for access: {', '.join(human)} (see status)" if human else ""
     for n in look["notices"]:
         if n.startswith("MIGRATE"):
-            return False, n  # nothing can be dispatched safely until it is migrated
+            return False, n, False  # nothing can be dispatched safely until it is migrated
+    if look["mode"] == "paused":
+        return True, "paused — the pause report is written; `loop start` lifts the pause", True
+    if look["quiet"] and look["mode"] == "pausing":
+        return True, "pausing — waiting for in-flight work to finish: " + ", ".join(tasklib.in_flight()), False
     if look["quiet"]:
-        return True, "quiet — no changes, nothing to dispatch, nothing for the supervisor" + note
+        return True, "quiet — no changes, nothing to dispatch, nothing for the supervisor" + note, False
 
     lines: list[str] = [n for n in look["notices"]]
     if any(n.startswith("SYNC") for n in look["notices"]):
@@ -91,9 +102,17 @@ def tick(harness: str) -> tuple[bool, str]:
     plan = tickmod.plan()  # advances the snapshot; makes the mechanical moves
     lines += [f"auto: {a['id']} -> ready ({a['why']})" for a in plan["auto"]]
 
+    if plan["mode"] == "pausing":
+        lines.append("pausing — waiting for in-flight work to finish")
     if plan["supervisor"]:
         code, last = dispatch.run_supervisor(harness, tickmod.render(plan, harness))
         lines.append(f"supervisor ({'; '.join(plan['supervisor'])}) exit {code}" + (f": {last}" if last else ""))
+        if plan["mode"] == "pause-report":
+            if code == 0:
+                tasklib.set_pause("reported")
+                lines.append("paused: the report is in reports/ — `loop start` lifts the pause")
+                return False, "\n        ".join(lines) + note, True
+            lines.append("the pause report failed — the next tick tries again")
 
     sessions = 0
     while sessions < MAX_SESSIONS:
@@ -107,7 +126,7 @@ def tick(harness: str) -> tuple[bool, str]:
         # meanwhile; a review or a question waits for that supervisor.
         if tickmod.plan(advance=False)["supervisor"] and not any("next tick" in l for l in lines):
             lines.append("the supervisor is needed again — next tick")
-    return False, "\n        ".join(lines) + note
+    return False, "\n        ".join(lines) + note, False
 
 
 # --- running in the background ----------------------------------------------
@@ -179,6 +198,22 @@ def stop() -> int:
     return 0
 
 
+def pause(on: bool) -> int:
+    if on:
+        info = tasklib.set_pause("on")
+        running = running_loop()
+        print(f"pausing since {info['since']}: in-flight work finishes, nothing new is dispatched, "
+              f"and once it's all done the supervisor writes a resume report to "
+              f"{(tasklib.WORKSPACE / 'reports').relative_to(tasklib.ROOT)}/. "
+              + ("The running loop then stops." if running else
+                 "No loop is running: start one to carry the pause out, or run the supervise command."))
+    else:
+        was = tasklib.set_pause("off")
+        print("pause lifted" + ("" if was else " (none was in force)")
+              + ("; the running loop dispatches again from its next tick" if running_loop() else ""))
+    return 0
+
+
 def status() -> int:
     info = running_loop()
     if info:
@@ -188,6 +223,9 @@ def status() -> int:
               f"{'no idle limit' if not limit else f'stops after {limit} idle ticks'}")
     else:
         print("not running")
+    if (p := tasklib.paused()):
+        print(f"paused since {p['since']}: " + ("the pause report is written" if p.get("reported")
+                                                else "finishing in-flight work"))
     try:
         idle = json.loads((tasklib.state_dir() / "idle.json").read_text()).get("count", 0)
         if info and idle:
@@ -227,6 +265,9 @@ def main() -> int:
                       help="start in the background, logging to .state/logs/loop.log, and return")
     what.add_argument("--stop", action="store_true", help="stop the running loop after its current tick")
     what.add_argument("--status", action="store_true", help="is it running, and its latest tick lines")
+    what.add_argument("--pause", action="store_true",
+                      help="finish in-flight work, dispatch nothing new, write a resume report, then stop")
+    what.add_argument("--unpause", action="store_true", help="call off a pause")
     args = parser.parse_args()
     cfg_module.require()
 
@@ -234,6 +275,8 @@ def main() -> int:
         return stop()
     if args.status:
         return status()
+    if args.pause or args.unpause:
+        return pause(args.pause)
     if not args.harness:
         parser.error("--harness is required to run or start the loop")
     if args.detach:
@@ -247,8 +290,12 @@ def main() -> int:
     state_file().write_text(json.dumps({
         "pid": os.getpid(), "harness": args.harness, "every": args.every, "idle_ticks": limit,
         "started": time.strftime("%Y-%m-%d %H:%M")}), encoding="utf-8")
-    # A new loop counts its own idle ticks, not the last loop's.
+    # A new loop counts its own idle ticks, not the last loop's, and starting
+    # one is how a finished pause is lifted.
     (tasklib.state_dir() / "idle.json").write_text(json.dumps({"count": 0}), encoding="utf-8")
+    if (was := tasklib.paused()) and was.get("reported"):
+        tasklib.set_pause("off")
+        print(f"{time.strftime('%H:%M')}  lifted the pause from {was['since']}", flush=True)
     signal.signal(signal.SIGTERM, _on_term)
     print(f"{time.strftime('%H:%M')}  loop started: {args.harness}, a tick every "
           f"{human_interval(args.every)}, {'no idle limit' if not limit else f'stops after {limit} idle ticks'}",
@@ -256,11 +303,14 @@ def main() -> int:
 
     try:
         while True:
-            quiet, line = tick(args.harness)
+            quiet, line, end = tick(args.harness)
             r = tasklib.record_tick(quiet, limit)
             if r["why"] == "idle" and limit:
                 line += f"  (idle {r['count']}/{limit})"
             print(f"{time.strftime('%H:%M')}  {line}", flush=True)
+            if end:
+                print(f"{time.strftime('%H:%M')}  stopped: paused. Start the loop again to resume.", flush=True)
+                return 0
             if r["stop"]:
                 print(f"{time.strftime('%H:%M')}  stopped: {limit} idle ticks in a row — nothing moved "
                       f"and nobody is working. Start the loop again to resume.", flush=True)

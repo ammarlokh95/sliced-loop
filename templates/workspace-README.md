@@ -12,6 +12,7 @@ and status change passes through here.
 ├── capabilities/       <service>/ — what each service exposes (it writes, the rest read)
 ├── memory/             <agent>.md per agent · decisions.md
 ├── design/             DESIGN.md — where the designs live and how to reach them
+├── reports/            the supervisor's plan, phase and pause reports
 └── research/           findings, with sources
 ```
 
@@ -35,10 +36,13 @@ ls tasks/ | grep -o '^BE-[0-9]*' | sort -V | tail -1
 | `in-progress` | claimed and being worked                              | owner       |
 | `blocked`     | waiting on `depends_on`, or on an unanswered question | owner       |
 | `review`      | work complete, awaiting acceptance                    | owner       |
-| `done`        | accepted                                              | supervisor  |
+| `done`        | accepted                                              | supervisor (owner, for `size: small`) |
 
 The owner moves its own task through `in-progress`, `blocked`, and `review`.
 Only the supervisor promotes `proposed` → `ready` and accepts `review` → `done`.
+The exception is a task the supervisor marked `size: small` (one file, roughly
+under 30 lines, no contract change). Its owner runs the tests that cover it
+and closes it straight to `done`.
 That split is deliberate: the supervisor decides **what** gets built next and in
 what order; the owning agent decides **how**, and that decision is not
 overridden.
@@ -49,6 +53,24 @@ a working, tested part and moves the criteria it did not reach into a new
 The supervisor accepts the part and triages the rest.
 
 Always bump `updated:` and append a `## Thread` line when you change anything.
+Append one at natural checkpoints too, so a session cut off by a usage limit
+leaves a precise trail.
+
+## Verifying once
+
+The owner runs the full test suite once, before `review`, and puts the command
+and its summary in the thread. The supervisor's acceptance is the official
+check. It re-runs the suite only if the tree changed since the task's commit,
+and records `verified <commit>: <summary>` in the thread. A `ui` task that
+changes what users see also carries screenshots at a mobile and a desktop
+width, in `.state/screenshots/<ID>/`, or a reason they were skipped.
+
+## Settings
+
+Real `.env` files are off limits to every agent. A new environment variable goes
+into a `.env.example` (in the agent's tree, or the project root's) with a
+placeholder value, and is named in the task's thread. The supervisor lists the
+new ones in its phase report.
 
 ## Memory
 

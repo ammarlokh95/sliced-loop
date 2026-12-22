@@ -29,8 +29,18 @@ passes no free text for the shell scope check to misread. The subject is
 `<ID>: <title>`, and the body is the status change plus the agent's latest
 thread line. For the supervisor, the body is every task whose status moved.
 
+A tree agent's commit also carries the project's root `.env.example` and
+`.env.*.example`, the one file outside its tree that it may write.
+
+Untracked files in a tool's state folder (`.temp/`, `.cache/`, `.next/`,
+`supabase/.temp/`, …) are never swept in: they are skipped with a warning and a
+suggested `.gitignore` line. Tracked files there still commit as usual.
+
 Nothing is pushed. `"commit": false` in .sliced-loop.json turns this off.
-Pre-commit hooks run; a failing one fails the commit, with its output.
+`"commit_workspace": false` commits only the source trees: workspace files
+(tasks, memory, contracts, reports) are left for a human to commit, for projects
+whose root-repository commits are deliberate. Pre-commit hooks run; a failing
+one fails the commit, with its output.
 """
 
 from __future__ import annotations
@@ -74,16 +84,32 @@ def repo_blocked(repo: Path) -> str | None:
 
 # --- what belongs to whom ---------------------------------------------------
 
+def workspace_commits() -> bool:
+    return cfg_module.setting("commit_workspace", True, tasklib.ROOT) is not False
+
+
+def env_examples() -> list[Path]:
+    """The project root's `.env.example` and `.env.*.example`."""
+    return sorted(p for p in tasklib.ROOT.glob(".env*.example") if ENV_EXAMPLE.match(p.name))
+
+
+ENV_EXAMPLE = re.compile(r"^\.env(\.[A-Za-z0-9_-]+)?\.example$")
+
+
 def owned_paths(agent: str) -> list[Path]:
     ws = tasklib.WORKSPACE
+    if agent in tasklib.OWNERS and not workspace_commits():
+        return [tasklib.TREES[agent]]
+    if not workspace_commits():
+        return []
     if agent == "research":
         return [ws / "research"]
     if agent == "supervisor":
         return [ws / "PROJECT.md", ws / "memory" / "decisions.md", ws / "design" / "DESIGN.md",
-                ws / "tasks"]
+                ws / "tasks", ws / "reports"]
     role = tasklib.AGENTS[agent]["role"]
     paths = [tasklib.TREES[agent], tasklib.memory_file(agent),
-             tasklib.contract_dir(agent) if role == "service" else ws / "design"]
+             tasklib.contract_dir(agent) if role == "service" else ws / "design", *env_examples()]
     for t in tasklib.load_tasks():
         if t["owner"] == agent or t["requested_by"] == agent:
             paths.append(tasklib.tasks_dir() / t["file"])
@@ -100,24 +126,28 @@ def by_repo(paths: list[Path]) -> dict[Path, list[str]]:
     return groups
 
 
-def changed_files(repo: Path, pathspecs: list[str]) -> list[str]:
-    """Every changed, added or deleted file under the pathspecs, as git sees it."""
+def changed_files(repo: Path, pathspecs: list[str]) -> tuple[list[str], list[str]]:
+    """(every changed, added or deleted file under the pathspecs, as git sees it;
+    the untracked tool-state folders skipped)."""
     out = git(repo, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *pathspecs)
     if out.returncode != 0:
         raise SystemExit(f"git status failed: {out.stderr.strip()}")
     fields = out.stdout.split("\0")
-    files, i = [], 0
+    files, skipped, i = [], set(), 0
     while i < len(fields):
         entry = fields[i]
         i += 1
         if len(entry) < 4:
             continue
         code, path = entry[:2], entry[3:]
+        if code == "??" and (folder := tasklib.tool_state_dir(path)):
+            skipped.add(folder)
+            continue
         files.append(path)
         if code[0] in "RC" and i < len(fields):  # a rename carries its old path next
             files.append(fields[i])
             i += 1
-    return sorted(set(files))
+    return sorted(set(files)), sorted(skipped)
 
 
 # --- the message ------------------------------------------------------------
@@ -211,6 +241,10 @@ def main() -> int:
     if cfg_module.setting("commit", True, tasklib.ROOT) is False:
         print('commits are off for this project ("commit": false) — nothing done')
         return 0
+    if args.agent not in tasklib.OWNERS and not workspace_commits():
+        print('workspace commits are off for this project ("commit_workspace": false) — '
+              'the workspace files are left for a human to commit; nothing done')
+        return 0
     if args.agent in tasklib.OWNERS:
         if not args.task:
             parser.error(f"{args.agent} needs the task ID it just finished")
@@ -230,7 +264,17 @@ def main() -> int:
             print(f"not committing: {why}", file=sys.stderr)
             return 1
 
-    changes = {repo: files for repo, specs in groups.items() if (files := changed_files(repo, specs))}
+    changes, skipped = {}, {}
+    for repo, specs in groups.items():
+        files, skip = changed_files(repo, specs)
+        if files:
+            changes[repo] = files
+        if skip:
+            skipped[repo] = skip
+    for repo, folders in skipped.items():
+        print(f"skipped untracked tool state in {repo}: {', '.join(f + '/' for f in folders)} — "
+              f"not committed. Add to its .gitignore: {' '.join(f + '/' for f in folders)}",
+              file=sys.stderr)
     if not changes:
         print("nothing to commit")
         return 0
@@ -255,6 +299,8 @@ def main() -> int:
             continue
         sha = git(repo, "rev-parse", "--short", "HEAD").stdout.strip()
         print(f"{name}: committed {sha} {msg.splitlines()[0]} ({len(files)} file(s))")
+    if args.agent in tasklib.OWNERS and not workspace_commits():
+        print('workspace files not committed ("commit_workspace": false) — left for a human')
     return code
 
 

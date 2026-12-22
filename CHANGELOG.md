@@ -3,6 +3,66 @@
 Notable changes to sliced-loop, newest first. Versions follow
 `.claude-plugin/plugin.json`.
 
+## 1.4.0 — 2026-12-22
+
+Lessons from a real project: two trees, 30+ tasks, from a 5-hour logic engine
+down to one-file UI tweaks. The process now scales down to small work, the test
+suite runs once per task, and the supervisor's reports stay out of the chat.
+
+### Added
+
+- **Fast path for small fixes.** The new `quick <agent> "<change>"` command makes
+  a one-file change (roughly under 30 lines, no contract change) in the calling
+  session. It runs the covering tests and commits, with no dispatch and no
+  review round. `tasks.py record` writes it up as a `done` task, so the
+  history stays complete. It refuses when the agent is mid-task.
+- **`size: small` tasks.** The supervisor and `plan` mark work of that size, and
+  its owner closes it straight to `done` after the covering tests.
+- **Pausing.** `loop pause` (`loop.py --pause`) finishes in-flight work, then
+  dispatches nothing new and starts no review round. Once nothing is in flight,
+  the supervisor records each open task's state in its thread, checks no server
+  or test container is left running, and writes a resume report. Then the loop
+  stops. `loop start` lifts the pause; `loop unpause` calls it off.
+- **Phase end.** When nothing is ready, in progress, blocked or in review, the
+  tick calls the supervisor once. It brings `PROJECT.md`'s status up to date
+  and writes a phase report, proposing any README changes there.
+- **Reports on disk.** Plan, phase and pause reports go to
+  `<workspace>/reports/`. The supervisor and the main session relay a few
+  lines and the path, not the report.
+- **Visual check for UI work.** A `ui` task that changes what users see carries
+  screenshots at 390px and 1440px in `<workspace>/.state/screenshots/<ID>/`, or
+  a stated reason they were skipped. The supervisor's acceptance requires
+  one or the other.
+- **`"commit_workspace": false`.** Agents commit only their source trees and
+  leave workspace files for a human to commit, for projects whose root
+  repository commits are deliberate. `init` asks.
+
+### Changed
+
+- **Tests run once.** Workers run the full suite before `review` and put the
+  command and summary in the thread. For each review, the tick's digest says
+  whether the tree changed since the task's commit. The supervisor re-runs the
+  suite only if it did, and records `verified <commit>: <summary>` as the
+  official check. The main session spot-checks only when something looks off.
+- **Checkpoints and resumes.** Workers append a thread line at natural
+  checkpoints. A resumed session reads the last one and checks its tree with
+  `git status` and `git diff --stat` before going on. The supervisor writes
+  decisions into tasks as it makes them.
+- **`.env.example` is writable.** Tree agents may write the project root's
+  `.env.example` and `.env.*.example`, with placeholder values only, and name
+  new settings in their closing thread line. Real `.env` files stay off limits.
+- **Tool state stays out of commits.** `commit.py` skips untracked tool-state
+  folders (`.temp/`, `.cache/`, `.next/`, `node_modules/`, `supabase/.branches/`,
+  …) with a warning and the `.gitignore` line to add. `init` proposes those
+  lines.
+
+### Upgrading
+
+Update the plugin, run `agents.py sync` (the `status` command prints `SYNC`)
+and restart the harness so the new briefs load. Existing tasks need no change;
+`size:` is optional. On a project whose board has already drained, the first
+tick calls one phase-end round covering every finished task.
+
 ## 1.3.0 — 2026-10-07
 
 Cuts the token cost of each task. Nearly all of a run's tokens are spent in
