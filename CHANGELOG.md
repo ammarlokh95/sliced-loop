@@ -3,6 +3,41 @@
 Notable changes to sliced-loop, newest first. Versions follow
 `.claude-plugin/plugin.json`.
 
+## 1.5.0 — unreleased
+
+Choose the model per task, not only per agent: cheap models for small fixes, a
+strong one where correctness matters.
+
+### Added
+
+- **`model_by_size`** per agent in `.sliced-loop.json`, mapping `small`,
+  `medium` and `large` to models. Values are a name, or one per harness, like
+  `model`, and are validated the same way.
+- **A task's own `model:` line** overrides the size map, for work that is
+  risky without being big. Precedence: task `model:` → `model_by_size[size]` →
+  agent `model`.
+- **`tasks.py model <ID>`** prints the model a task resolves to and why.
+- **`usage report --by model`**, and the model column in `--by task`, show
+  whether cheaper models bring more send-backs or extra sessions.
+- **Tests**: `python3 -m unittest discover -s tests` covers precedence,
+  validation, and the model reaching the headless command.
+
+### Changed
+
+- **Sizes are `small | medium | large`.** The supervisor and `plan` set one on
+  every task, by scope, and add `model:` for correctness-critical work. A
+  missing size, or the old `normal`, reads as `medium`.
+- **Dispatch uses the task's model.** `dispatch.py` and `loop.py` pass it to
+  every harness, unless a custom `headless` command names a model.
+  `tick.py next --harness H` prints it on each `DISPATCH` line, and
+  `supervise` passes it to Claude Code's Agent tool.
+
+### Upgrading
+
+Update the plugin, run `agents.py sync`, and restart the harness. Without
+`model_by_size` and `model:` lines, every task runs on its agent's model as
+before.
+
 ## 1.4.0 — 2026-12-22
 
 Lessons from a real project: two trees, 30+ tasks, from a 5-hour logic engine

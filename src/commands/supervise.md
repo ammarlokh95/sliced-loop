@@ -75,16 +75,25 @@ After the supervisor, if it ran, get the dispatch list again, since its
 decisions change it:
 
 ```bash
-python3 "{{scripts}}/tick.py" next
+python3 "{{scripts}}/tick.py" next --harness {{harness}}
 ```
 
 Each `DISPATCH <agent> <task>` line is an agent that isn't busy, with its
-highest-priority ready task. Wake exactly those and no others.
+highest-priority ready task. Wake exactly those and no others. A
+`[model <name>]` on the line is the model that task runs on: its own `model:`,
+or its agent's model for its size.
 
 <!-- if:inproc -->
 Spawn each one, concurrently, with its task ID and a reminder to follow the
 session loop in its brief: read its memory file, claim the task, complete it,
 update memory, commit, report, and stop.
+<!-- endif -->
+<!-- if:claude -->
+Pass the line's model as the Agent tool's `model`, when the line names one.
+<!-- endif -->
+<!-- if:opencode,codex -->
+This harness runs each agent on the model its agent file names; a
+`[model …]` on the line applies only to the headless loop.
 <!-- endif -->
 <!-- if:opencode -->
 Use the task tool with `subagent_type` set to the agent's name.

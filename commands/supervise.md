@@ -73,15 +73,18 @@ After the supervisor, if it ran, get the dispatch list again, since its
 decisions change it:
 
 ```bash
-python3 "${CLAUDE_PLUGIN_ROOT}/scripts/tick.py" next
+python3 "${CLAUDE_PLUGIN_ROOT}/scripts/tick.py" next --harness claude
 ```
 
 Each `DISPATCH <agent> <task>` line is an agent that isn't busy, with its
-highest-priority ready task. Wake exactly those and no others.
+highest-priority ready task. Wake exactly those and no others. A
+`[model <name>]` on the line is the model that task runs on: its own `model:`,
+or its agent's model for its size.
 
 Spawn each one, concurrently, with its task ID and a reminder to follow the
 session loop in its brief: read its memory file, claim the task, complete it,
 update memory, commit, report, and stop.
+Pass the line's model as the Agent tool's `model`, when the line names one.
 
 A line marked **`(resume)`** is a claim whose session died.
 Tell that agent: its earlier session on this task died mid-task and the work is

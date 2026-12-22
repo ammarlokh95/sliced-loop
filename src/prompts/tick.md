@@ -37,9 +37,13 @@ check that finished work really meets its criteria.
 - **An agent with nothing ready:** promote its next proposed task or two to
   `ready`, in the order that makes the project useful earliest. Promote a few
   at a time, not the whole backlog.
-- **Small work skips review.** Whenever you promote a task, mark it
-  `size: small` if it is one file, roughly under 30 lines, with no contract
-  change. Its owner then closes it straight to `done`, with no review round.
+- **Size and model.** Whenever you promote a task, set its `size:`. Use
+  `small` for one file, roughly under 30 lines, with no contract change: its
+  owner closes it straight to `done`, with no review round. Use `medium` for
+  one focused session, and `large` beyond that. Size by scope; sizes may map
+  to models. When the work is correctness-critical whatever its size (core
+  logic, money, auth, migrations, concurrency), add `model: <name>` to run it
+  on a stronger model.
 - **Phase end:** nothing is open and the digest lists what finished since the
   last report. Bring the `## Status` section of `PROJECT.md` up to date. Write
   the phase report to `<workspace>/reports/<YYYY-MM-DD>-<phase>.md`: what

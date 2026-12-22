@@ -116,6 +116,17 @@ need the loop at all: `{{cmd:quick}}` makes it in their session and records it
 as a `done` task. Don't open a task per typo. Gather small fixes in one tree
 into one small task, or point the human at the fast path.
 
+**Size and model.** Give every task a `size:`. That's `small` (above),
+`medium` (one focused session; the default) or `large` (a session's worth at
+the edge of what one session holds, such as a core engine or a migration). Size
+by scope, not by how hard it is. The project may map sizes to models
+(`model_by_size` in `.sliced-loop.json`), so a `small` task can run on a
+cheaper model. Size isn't difficulty, though. When a small or medium task is
+correctness-critical (core logic, money, auth, data migrations, concurrency),
+add `model: <name>` to its frontmatter to run it on a stronger model.
+`python3 "{{scripts}}/tasks.py" model <ID>` shows the model a task will
+run on.
+
 **Cut work into vertical slices.** A slice is one user-visible outcome that runs
 through every tree it needs — "a customer can request a return", not "the
 returns model" or "the returns API". Layering the work horizontally (all the

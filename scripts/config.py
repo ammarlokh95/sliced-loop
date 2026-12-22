@@ -12,7 +12,8 @@ hardcoding directories.
         "backend":  {"path": "services/api", "role": "service", "prefix": "BE"},
         "mobile":   {"path": "apps/mobile",  "role": "ui",      "prefix": "MO",
                      "focus": "React Native app for iOS and Android",
-                     "model": "sonnet"}
+                     "model": "sonnet",
+                     "model_by_size": {"small": "haiku", "large": "opus"}}
       }
     }
 
@@ -21,6 +22,9 @@ others: a `service` publishes a contract in `capabilities/<name>/`; a `ui`
 consumes contracts and publishes none. `prefix` starts its task IDs. `focus`
 says what kind of code the tree holds. `model` picks the LLM that runs it — a
 string, or one per harness: {"claude": "sonnet", "opencode": "anthropic/…"}.
+`model_by_size` picks a model by the task's `size:` (small, medium, large),
+each value in the same two forms. A task's own `model:` line outranks both:
+task `model:` → `model_by_size[size]` → `model` (see `model_for_task`).
 
 The original two-key form is still read, as a frontend `ui` and a backend
 `service`:
@@ -48,6 +52,7 @@ DEFAULTS = {
 }
 
 ROLES = ("ui", "service")
+SIZES = ("small", "medium", "large")
 # Agents the plugin itself defines; a source tree cannot take these names.
 RESERVED = ("supervisor", "research")
 # What the two original agents default to when a config does not say.
@@ -119,10 +124,20 @@ def parse_agents(declared: dict) -> dict[str, dict]:
         if not PREFIX.match(prefix):
             raise SystemExit(f"{CONFIG_NAME}: {name}.prefix must be 2-4 capital letters, not {prefix!r}")
         model = spec.get("model") or ""
-        if not isinstance(model, (str, dict)) or (isinstance(model, dict) and not all(
-                isinstance(v, str) for v in model.values())):
+        if not _model_ok(model):
             raise SystemExit(f"{CONFIG_NAME}: {name}.model must be a model name, or an object "
                              f"mapping harnesses to model names")
+        by_size = spec.get("model_by_size") or {}
+        if not isinstance(by_size, dict):
+            raise SystemExit(f"{CONFIG_NAME}: {name}.model_by_size must be an object mapping sizes "
+                             f"({', '.join(SIZES)}) to models")
+        for size, m in by_size.items():
+            if size not in SIZES:
+                raise SystemExit(f"{CONFIG_NAME}: {name}.model_by_size has {size!r} — sizes are "
+                                 f"{', '.join(SIZES)}")
+            if not m or not _model_ok(m):
+                raise SystemExit(f"{CONFIG_NAME}: {name}.model_by_size.{size} must be a model name, "
+                                 f"or an object mapping harnesses to model names")
         path = _clean(str(spec.get("path") or name))
         if not path or path == "." or ".." in Path(path).parts:
             raise SystemExit(f"{CONFIG_NAME}: {name}.path must be a directory inside the project")
@@ -132,6 +147,7 @@ def parse_agents(declared: dict) -> dict[str, dict]:
             "prefix": prefix,
             "focus": str(spec.get("focus") or "").strip(),
             "model": model,
+            "model_by_size": dict(by_size),
         }
 
     prefixes = [a["prefix"] for a in agents.values()]
@@ -144,11 +160,37 @@ def parse_agents(declared: dict) -> dict[str, dict]:
     return agents
 
 
-def model_for(agent: dict, harness: str) -> str:
-    model = agent.get("model")
+def _model_ok(model) -> bool:
+    return isinstance(model, str) or (isinstance(model, dict) and all(
+        isinstance(v, str) for v in model.values()))
+
+
+def _pick(model, harness: str) -> str:
     if isinstance(model, dict):
         return str(model.get(harness) or "")
     return str(model or "")
+
+
+def model_for(agent: dict, harness: str) -> str:
+    """The agent's own model: what its harness file names, and the default."""
+    return _pick(agent.get("model"), harness)
+
+
+def task_size(task: dict) -> str:
+    """small, medium or large; anything else (no size, the old `normal`) is medium."""
+    size = str(task.get("size") or "").strip().lower()
+    return size if size in SIZES else "medium"
+
+
+def model_for_task(agent: dict, harness: str, task: dict | None) -> str:
+    """The model for one task: the task's `model:`, else the agent's model for
+    the task's size, else the agent's model. '' means the harness default."""
+    if task:
+        if (own := str(task.get("model") or "").strip()):
+            return own
+        if (sized := _pick((agent.get("model_by_size") or {}).get(task_size(task)), harness)):
+            return sized
+    return model_for(agent, harness)
 
 
 def load(root: Path | None = None) -> dict:

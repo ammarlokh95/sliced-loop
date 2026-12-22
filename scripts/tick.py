@@ -4,8 +4,9 @@
     tick.py plan [--peek] [--harness H] [--json]
                     what this tick must do: the changes, the mechanical moves it
                     made, who to dispatch, and whether the supervisor is needed
-    tick.py next [--json]
-                    who to dispatch now, and on what (after the supervisor ran)
+    tick.py next [--harness H] [--json]
+                    who to dispatch now, on what, and (with --harness) on which
+                    model (after the supervisor ran)
 
 Most of a tick is bookkeeping a script can do, and a model reading files to do
 it is where the tokens went. So:
@@ -145,11 +146,27 @@ def dispatch_list(tasks: list[dict], stale_after: int = tasklib.STALE_AFTER_MINU
             continue  # a live claim: busy
         if stale:
             t = tasklib.by_priority(stale)[0]
-            out.append({"agent": agent, "task": t["id"], "title": t["title"], "resume": True})
+            out.append({"agent": agent, "task": t["id"], "title": t["title"], "resume": True, "_task": t})
             continue
         ready = [t for t in tasklib.by_priority(mine) if t["status"] == "ready" and deps_done(t, by_id)]
         if ready:
-            out.append({"agent": agent, "task": ready[0]["id"], "title": ready[0]["title"], "resume": False})
+            out.append({"agent": agent, "task": ready[0]["id"], "title": ready[0]["title"], "resume": False,
+                        "_task": ready[0]})
+    return out
+
+
+def dispatch_line(d: dict, harness: str | None) -> str:
+    """`DISPATCH <agent> <task>[ (resume)] [model <m>]: <title>` — the model the
+    task resolves to, which an in-session dispatcher passes to its Agent tool."""
+    model = tasklib.model_for_task(d["_task"], harness) if harness and d.get("_task") else ""
+    return (f"DISPATCH {d['agent']} {d['task']}{' (resume)' if d['resume'] else ''}"
+            f"{f' [model {model}]' if model else ''}: {d['title']}")
+
+
+def public(d: dict, harness: str | None) -> dict:
+    out = {k: v for k, v in d.items() if not k.startswith("_")}
+    if harness and d.get("_task"):
+        out["model"] = tasklib.model_for_task(d["_task"], harness)
     return out
 
 
@@ -425,7 +442,7 @@ def render(p: dict, harness: str | None = None) -> str:
     else:
         out.append("SUPERVISOR not needed this tick")
     for d in p["dispatch"]:
-        out.append(f"DISPATCH {d['agent']} {d['task']}{' (resume)' if d['resume'] else ''}: {d['title']}")
+        out.append(dispatch_line(d, harness))
     if p["waiting_on_human"]:
         out.append(f"WAITING  on a human for access: {', '.join(p['waiting_on_human'])}")
     if p["digest"]:
@@ -447,18 +464,20 @@ def main() -> int:
     pl.add_argument("--harness", help="include the supervisor's instructions, rendered for this harness")
     pl.add_argument("--json", action="store_true")
     nx = sub.add_parser("next")
+    nx.add_argument("--harness", help="also print the model each task resolves to on this harness")
     nx.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
     if args.cmd == "next":
         d = dispatch_list(tasklib.load_tasks())
         if args.json:
-            print(json.dumps(d))
+            print(json.dumps([public(x, args.harness) for x in d]))
         else:
-            print("\n".join(f"DISPATCH {x['agent']} {x['task']}{' (resume)' if x['resume'] else ''}: "
-                            f"{x['title']}" for x in d) or "nothing to dispatch")
+            print("\n".join(dispatch_line(x, args.harness) for x in d) or "nothing to dispatch")
         return 0
     p = plan(peek=args.peek)
+    if args.json:
+        p = {**p, "dispatch": [public(x, args.harness) for x in p["dispatch"]]}
     print(json.dumps(p, indent=2) if args.json else render(p, args.harness))
     return 0
 

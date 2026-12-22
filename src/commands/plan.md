@@ -97,9 +97,13 @@ needed — go straight on.
 >    database setup. Those come first, because everything depends on them.
 >    Size each task for one focused session — an endpoint group, or one screen
 >    with its states. Split a larger one where the halves can each be reviewed
->    on their own, and no further: every session pays a fixed startup. A task
->    that is one file, roughly under 30 lines, with no contract change gets
->    `size: small`: its owner closes it without a review round.
+>    on their own, and no further: every session pays a fixed startup. Give
+>    every task a `size:`, by scope: `small` (one file, roughly under 30 lines,
+>    no contract change; its owner closes it without a review round), `medium`
+>    (one focused session) or `large`. Sizes may pick the model a task runs
+>    on. Size isn't difficulty: for correctness-critical work (core logic,
+>    money, auth, migrations), add `model: <name>` to run it on a stronger
+>    model whatever its size.
 > 5. Open tasks in `<workspace>/tasks/` covering the **whole initial scope** as
 >    written in `PROJECT.md` — not just the first slice. Read end to end, the
 >    backlog should show the finished project. Work beyond that initial scope is

@@ -140,6 +140,7 @@ def load_tasks() -> list[dict]:
             "requested_by": str(fields.get("requested_by", "")),
             "depends_on": fields.get("depends_on") or [],
             "size": str(fields.get("size", "")),
+            "model": str(fields.get("model", "")),
             "body": body.strip(),
             "malformed": not fields,
         })
@@ -526,3 +527,9 @@ def record_version(version: str | None = None, at: str | None = None, force: boo
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps({"at": stamp, "version": version}) + "\n")
+
+
+def model_for_task(task: dict, harness: str) -> str:
+    """The model `task` runs on in `harness` ('' = the harness default)."""
+    agent = AGENTS.get(task.get("owner", ""))
+    return cfg_module.model_for_task(agent, harness, task) if agent else ""

@@ -76,9 +76,10 @@ def default_command(harness: str, root: Path, agent: str | None) -> list[str]:
 
 
 def command_for(harness: str, root: Path, agent: str | None, prompt: str,
-                native: bool = False) -> list[str]:
+                native: bool = False, task: str | None = None) -> list[str]:
     """The headless command for `agent` (None: a bare session). `native`: the
-    harness loads the agent's brief itself from its name."""
+    harness loads the agent's brief itself from its name. `task`: the task it
+    runs, whose `model:` or size can pick the model."""
     try:
         declared = json.loads((root / cfg_module.CONFIG_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -87,14 +88,22 @@ def command_for(harness: str, root: Path, agent: str | None, prompt: str,
     template = list(custom or default_command(harness, root, native_name(harness, agent) if native else None))
     if "{prompt}" not in template:
         raise SystemExit(f'headless command for {harness} has no "{{prompt}}" placeholder')
-    # The agent's own model, unless a custom command already names one.
-    model = cfg_module.model_for(tasklib.AGENTS[agent], harness) if agent in tasklib.AGENTS else ""
+    # The task's model (its `model:`, else the agent's model for its size, else
+    # the agent's own), unless a custom command already names one.
+    model = model_for(harness, agent, task)
     if model and not custom:
         at = template.index("{prompt}")
         if at and template[at - 1] in ("-p", "--prompt"):  # an option whose value is the prompt
             at -= 1
         template[at:at] = [MODEL_FLAG[harness], model]
     return [prompt if part == "{prompt}" else part for part in template]
+
+
+def model_for(harness: str, agent: str | None, task: str | None) -> str:
+    if agent not in tasklib.AGENTS:
+        return ""
+    found = next((t for t in tasklib.load_tasks() if t["id"] == task), None) if task else None
+    return cfg_module.model_for_task(tasklib.AGENTS[agent], harness, found)
 
 
 def agent_env(agent: str | None, root: Path) -> dict:
@@ -187,9 +196,9 @@ def live_claim(agent: str) -> dict | None:
 # --- main -------------------------------------------------------------------
 
 def launch(harness: str, agent: str, prompt: str, *, wait: bool, label: str,
-           native_agent: bool, quiet: bool = False) -> int:
+           native_agent: bool, quiet: bool = False, task: str | None = None) -> int:
     root = tasklib.ROOT
-    argv = command_for(harness, root, agent, prompt, native=native_agent)
+    argv = command_for(harness, root, agent, prompt, native=native_agent, task=task)
     if not shutil.which(argv[0]):
         raise SystemExit(f"{argv[0]} is not on PATH — is {harness} installed?")
 
@@ -223,7 +232,7 @@ def run_task(harness: str, agent: str, task: str, resume: bool = False) -> tuple
     Returns (exit code, the log's last line)."""
     native = is_native(harness, agent)
     prompt = prompt_for(harness, agent, task, RESUME if resume else None, None, native)
-    code = launch(harness, agent, prompt, wait=True, label=task, native_agent=native, quiet=True)
+    code = launch(harness, agent, prompt, wait=True, label=task, native_agent=native, quiet=True, task=task)
     return code, last_line(agent, task)
 
 
@@ -278,7 +287,8 @@ def main() -> int:
     native = is_native(args.harness, args.agent)
     prompt = prompt_for(args.harness, args.agent, args.task, args.resume, args.question, native)
     label = args.task or ("question" if args.agent == "research" else "tick")
-    return launch(args.harness, args.agent, prompt, wait=args.wait, label=label, native_agent=native)
+    return launch(args.harness, args.agent, prompt, wait=args.wait, label=label, native_agent=native,
+                  task=args.task if args.agent in tasklib.OWNERS else None)
 
 
 if __name__ == "__main__":

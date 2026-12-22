@@ -43,6 +43,11 @@ Only the supervisor promotes `proposed` → `ready` and accepts `review` → `do
 The exception is a task the supervisor marked `size: small` (one file, roughly
 under 30 lines, no contract change). Its owner runs the tests that cover it
 and closes it straight to `done`.
+
+`size:` is `small`, `medium` (the default) or `large`, by scope. It can also
+pick the model the task runs on, when `.sliced-loop.json` gives the agent a
+`model_by_size`. A `model:` line in the task outranks that. The supervisor sets
+it for work where correctness matters more than size suggests.
 That split is deliberate: the supervisor decides **what** gets built next and in
 what order; the owning agent decides **how**, and that decision is not
 overridden.

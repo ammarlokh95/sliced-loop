@@ -75,7 +75,9 @@ def run_round(harness: str, todo: list[dict]) -> list[str]:
     def one(d: dict) -> str:
         code, last = dispatch.run_task(harness, d["agent"], d["task"], resume=d["resume"])
         kind = " (resume)" if d["resume"] else ""
-        return f"{d['agent']} {d['task']}{kind} exit {code}" + (f": {last}" if last else "")
+        model = tasklib.model_for_task(d["_task"], harness) if d.get("_task") else ""
+        return (f"{d['agent']} {d['task']}{kind}{f' [{model}]' if model else ''} exit {code}"
+                + (f": {last}" if last else ""))
     with ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:
         return list(pool.map(one, todo))
 

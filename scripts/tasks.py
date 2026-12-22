@@ -10,6 +10,9 @@
     tasks.py record <agent> "<title>" --note "<what changed, what was run>"
                                    file a finished fast-path change as a `done` task
     tasks.py pause on|reported|off the pause flag the tick reads (loop.py --pause sets it too)
+    tasks.py model <ID> [--harness H]
+                                   the model a task runs on: its `model:`, else its
+                                   agent's model for its size, else the agent's model
 
 `changes` compares the task files against a snapshot and then updates it, so
 each call reports only what is new since the previous call. That keeps a
@@ -28,6 +31,7 @@ from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import config as cfg_module  # noqa: E402
 import tasklib  # noqa: E402
 
 SNAPSHOT = tasklib.state_dir() / "tasks.snapshot.json"
@@ -230,6 +234,24 @@ depends_on: []
     return 0
 
 
+def cmd_model(args: argparse.Namespace) -> int:
+    task = next((t for t in tasklib.load_tasks() if t["id"] == args.task), None)
+    if task is None:
+        print(f"no task with id {args.task!r}", file=sys.stderr)
+        return 2
+    harness = args.harness or (cfg_module.setting("harnesses", ["claude"], tasklib.ROOT) or ["claude"])[0]
+    model = tasklib.model_for_task(task, harness)
+    agent = tasklib.AGENTS.get(task["owner"], {})
+    if task["model"]:
+        why = "the task's own model: line"
+    elif cfg_module.model_for_task(agent, harness, {"size": task["size"]}) != cfg_module.model_for(agent, harness):
+        why = f"{task['owner']}'s model for size {cfg_module.task_size(task)}"
+    else:
+        why = f"{task['owner']}'s model"
+    print(f"{model or 'default'}  ({why}, on {harness})")
+    return 0
+
+
 def cmd_pause(args: argparse.Namespace) -> int:
     info = tasklib.set_pause(args.state)
     if args.state == "off":
@@ -295,6 +317,11 @@ def main() -> int:
     record.add_argument("title")
     record.add_argument("--note", required=True, help="what changed and which tests were run")
     record.set_defaults(fn=cmd_record)
+
+    model = sub.add_parser("model", help="the model a task runs on")
+    model.add_argument("task")
+    model.add_argument("--harness", help="default: the first of `harnesses` in config, else claude")
+    model.set_defaults(fn=cmd_model)
 
     pause = sub.add_parser("pause", help="set the pause flag the tick reads")
     pause.add_argument("state", choices=["on", "reported", "off"])

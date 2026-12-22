@@ -388,7 +388,7 @@ things cheaper or more reliable. It reads two sources, with no model involved:
   finished task.
 
 ```
-usage report                      # by plugin version (default), or --by agent / --by task
+usage report                      # by plugin version (default), or --by agent / task / model
 usage compare 1.3.0 1.4.0         # side by side, with the change and better/worse
 usage mark 1.3.0 --at 2026-12-01  # label sessions from before versions were recorded
 ```
@@ -413,6 +413,32 @@ Every source tree has one agent, and it can only touch that tree:
   the agent's brief and where the supervisor sends work.
 - **model** (optional): the LLM that runs it. Give one name, or one per
   harness: `{"claude": "sonnet", "opencode": "anthropic/claude-sonnet-4-5"}`.
+- **model_by_size** (optional): a model per task size, in either form, e.g.
+  `{"small": "haiku", "large": "opus"}`. A size it doesn't name uses `model`.
+
+**Model per task.** Each task has a `size:`: `small`, `medium` (the default)
+or `large`. The supervisor sets it by scope. A task runs on the first of
+these that is set:
+
+1. its own `model:` line, which the supervisor adds for correctness-critical
+   work of any size (core logic, money, auth, migrations)
+2. its agent's `model_by_size` entry for its size
+3. its agent's `model`
+
+For example, cheap models on small fixes and a strong one where it counts:
+
+```json
+"backend": { "path": "api", "role": "service", "model": "sonnet",
+             "model_by_size": { "small": "haiku", "large": "opus" } }
+```
+
+`tasks.py model <ID>` prints the model a task resolves to, and why. The
+headless loop passes it to every harness, unless your custom `headless` command
+names a model itself. In a Claude Code session, `supervise` passes it to the
+Agent tool, which takes the short names (`haiku`, `sonnet`, `opus`).
+OpenCode and Codex in-session agents always run on their agent file's model.
+To see whether cheaper models on small tasks cost more in rework, run
+`usage report --by model`.
 
 **Adding a source directory later.** Use this for a mobile app, a second
 service, an admin panel:

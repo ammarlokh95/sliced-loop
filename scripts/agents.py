@@ -204,8 +204,11 @@ def cmd_list(cfg: dict) -> int:
     rows = []
     for name, a in cfg["agents"].items():
         contract = f"{cfg['workspace']}/capabilities/{name}/" if a["role"] == "service" else "—"
-        model = a["model"] if isinstance(a["model"], str) else json.dumps(a["model"])
-        rows.append((name, a["role"], a["prefix"], f"{a['path']}/", contract, model or "default", a["focus"]))
+        show = lambda m: m if isinstance(m, str) else json.dumps(m)  # noqa: E731
+        model = show(a["model"]) or "default"
+        if a.get("model_by_size"):
+            model += " (" + ", ".join(f"{k}: {show(v)}" for k, v in a["model_by_size"].items()) + ")"
+        rows.append((name, a["role"], a["prefix"], f"{a['path']}/", contract, model, a["focus"]))
     widths = [max(len(r[i]) for r in rows + [("agent", "role", "ids", "tree", "contract", "model", "")])
               for i in range(6)]
     head = ("agent", "role", "ids", "tree", "contract", "model")
