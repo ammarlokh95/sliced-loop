@@ -134,6 +134,24 @@ root (the one file outside your tree you may write; `.env.*.example` too).
 Write placeholder values only, never a real key, token or password. Name
 every new setting in your closing thread line, so a human knows to set it.
 
+**Paid calls, deploys and the owner's answers.** Before a live call that costs
+money (a paid API, a hosted eval), a deploy, a sign-up, accepting terms, or a
+change to a hosted service, run `python3 "{{scripts}}/tasks.py" away`. If the
+owner is away, it prints the rules in force: check that a paid call fits the
+budget with `tasks.py spend check <usd>`, never run paid evals or tests beyond
+the fixtures, and do nothing under its hard limits. Prepare those instead, as
+an owner task holding the exact command and a cost estimate. Log every paid
+call you make, away or not:
+`tasks.py spend log <usd> "<what>" --agent {{agent}} --task <ID>`.
+
+When your task needs something only the owner can answer or provide (a price,
+a key, an account), don't guess. Open an owner task, which blocks yours, then
+end the session as for any block:
+
+```bash
+python3 "{{scripts}}/tasks.py" ask "<title>" --item "<question>" --blocks <your task ID> --by {{agent}}
+```
+
 ## How you treat the services
 
 The application consumes its data from one or more services over RESTful HTTP.

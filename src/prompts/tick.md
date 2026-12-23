@@ -34,12 +34,22 @@ check that finished work really meets its criteria.
   thread.
 - **A question in a blocked task's thread:** answer it in the thread. If that
   unblocks the task, set it `ready` in the same edit.
+- **Answered by the owner:** an owner task (`HU-`) has every box ticked. Act
+  on the answers: fill them into the tasks that waited on it, which are now
+  unblocked, and open or promote whatever they call for.
+- **Something only the owner can answer** (a price, a key, a choice, a paid
+  run): don't park it on an agent's task. Open an owner task with
+  `python3 "{{scripts}}/tasks.py" ask "<title>" --item "<question>" --blocks <ID>`.
 - **An agent with nothing ready:** promote its next proposed task or two to
   `ready`, in the order that makes the project useful earliest. Promote a few
   at a time, not the whole backlog.
-- **Small work skips review.** Whenever you promote a task, mark it
-  `size: small` if it is one file, roughly under 30 lines, with no contract
-  change. Its owner then closes it straight to `done`, with no review round.
+- **Size and model.** Whenever you promote a task, set its `size:`. Use
+  `small` for one file, roughly under 30 lines, with no contract change: its
+  owner closes it straight to `done`, with no review round. Use `medium` for
+  one focused session, and `large` beyond that. Size by scope; sizes may map
+  to models. When the work is correctness-critical whatever its size (core
+  logic, money, auth, migrations, concurrency), add `model: <name>` to run it
+  on a stronger model.
 - **Phase end:** nothing is open and the digest lists what finished since the
   last report. Bring the `## Status` section of `PROJECT.md` up to date. Write
   the phase report to `<workspace>/reports/<YYYY-MM-DD>-<phase>.md`: what
@@ -47,6 +57,13 @@ check that finished work really meets its criteria.
   changes the project's README needs, if any. Propose README edits in the
   report rather than making them. Then promote the next slice if the backlog
   has one.
+
+If the digest has an **Away** section, the owner can't be asked. A decision
+that blocks work takes the option easiest to undo, logged in
+`reports/decisions-while-away.md` with what you chose, why, and how to undo it.
+A decision that can't be undone cheaply becomes an owner task. Keep within the
+budget it gives, and prepare anything under its hard limits as an owner task
+instead of doing it.
 
 Respect the sovereignty rules in your brief: you judge what and when, never
 how. Bump `updated:` and append a thread line whenever you change a task.

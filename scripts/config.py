@@ -12,7 +12,8 @@ hardcoding directories.
         "backend":  {"path": "services/api", "role": "service", "prefix": "BE"},
         "mobile":   {"path": "apps/mobile",  "role": "ui",      "prefix": "MO",
                      "focus": "React Native app for iOS and Android",
-                     "model": "sonnet"}
+                     "model": "sonnet",
+                     "model_by_size": {"small": "haiku", "large": "opus"}}
       }
     }
 
@@ -21,6 +22,24 @@ others: a `service` publishes a contract in `capabilities/<name>/`; a `ui`
 consumes contracts and publishes none. `prefix` starts its task IDs. `focus`
 says what kind of code the tree holds. `model` picks the LLM that runs it — a
 string, or one per harness: {"claude": "sonnet", "opencode": "anthropic/…"}.
+`model_by_size` picks a model by the task's `size:` (small, medium, large),
+each value in the same two forms. A task's own `model:` line outranks both:
+task `model:` → `model_by_size[size]` → `model` (see `model_for_task`).
+
+The plugin's own agents take a model and effort the same way, at the top level:
+
+    "supervisor": {"model": "opus", "effort": "high"},
+    "research":   {"model": "sonnet"}
+
+`agents.py sync` writes them into project-level agent files (see
+`plugin_agents`). Without a block, the plugin's defaults stand.
+
+`"away": {"paid_budget_usd": 1, "allow": ["deploys"]}` tunes away mode: the
+budget for paid live calls while the owner is away, and which of the hard
+limits (AWAY_LIMITS) the owner lifts.
+
+Tasks owned by `human` (IDs `HU-###`) are the owner's: questions and inputs,
+never dispatched. No tree agent can take that name or prefix.
 
 The original two-key form is still read, as a frontend `ui` and a backend
 `service`:
@@ -48,8 +67,18 @@ DEFAULTS = {
 }
 
 ROLES = ("ui", "service")
+SIZES = ("small", "medium", "large")
 # Agents the plugin itself defines; a source tree cannot take these names.
-RESERVED = ("supervisor", "research")
+RESERVED = ("supervisor", "research", "human")
+PLUGIN_AGENTS = ("supervisor", "research")
+# The owner's own tasks: questions and inputs, never dispatched.
+HUMAN = "human"
+HUMAN_PREFIX = "HU"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# What no agent does while the owner is away, unless "away.allow" lifts it.
+AWAY_LIMITS = ("signups", "terms", "submissions", "deploys", "hosted")
+LIMIT_LABELS = {"signups": "sign-ups", "terms": "accepting terms", "submissions": "directory submissions",
+                "deploys": "deploys", "hosted": "changes to hosted services"}
 # What the two original agents default to when a config does not say.
 DEFAULT_AGENTS = {
     "frontend": {"role": "ui", "prefix": "FE"},
@@ -108,7 +137,8 @@ def parse_agents(declared: dict) -> dict[str, dict]:
         if not NAME.match(name):
             raise SystemExit(f"{CONFIG_NAME}: agent name {name!r} must be lowercase letters, digits and dashes")
         if name in RESERVED:
-            raise SystemExit(f"{CONFIG_NAME}: {name!r} is reserved for the plugin's own agent")
+            raise SystemExit(f"{CONFIG_NAME}: {name!r} is reserved" + (
+                " for the owner's own tasks" if name == HUMAN else " for the plugin's own agent"))
         role = spec.get("role") or DEFAULT_AGENTS.get(name, {}).get("role") or "ui"
         if role not in ROLES:
             raise SystemExit(f"{CONFIG_NAME}: {name}.role must be one of {', '.join(ROLES)}, not {role!r}")
@@ -118,11 +148,23 @@ def parse_agents(declared: dict) -> dict[str, dict]:
             taken.add(prefix)
         if not PREFIX.match(prefix):
             raise SystemExit(f"{CONFIG_NAME}: {name}.prefix must be 2-4 capital letters, not {prefix!r}")
+        if prefix == HUMAN_PREFIX:
+            raise SystemExit(f"{CONFIG_NAME}: {name}.prefix {HUMAN_PREFIX!r} is reserved for the owner's own tasks")
         model = spec.get("model") or ""
-        if not isinstance(model, (str, dict)) or (isinstance(model, dict) and not all(
-                isinstance(v, str) for v in model.values())):
+        if not _model_ok(model):
             raise SystemExit(f"{CONFIG_NAME}: {name}.model must be a model name, or an object "
                              f"mapping harnesses to model names")
+        by_size = spec.get("model_by_size") or {}
+        if not isinstance(by_size, dict):
+            raise SystemExit(f"{CONFIG_NAME}: {name}.model_by_size must be an object mapping sizes "
+                             f"({', '.join(SIZES)}) to models")
+        for size, m in by_size.items():
+            if size not in SIZES:
+                raise SystemExit(f"{CONFIG_NAME}: {name}.model_by_size has {size!r} — sizes are "
+                                 f"{', '.join(SIZES)}")
+            if not m or not _model_ok(m):
+                raise SystemExit(f"{CONFIG_NAME}: {name}.model_by_size.{size} must be a model name, "
+                                 f"or an object mapping harnesses to model names")
         path = _clean(str(spec.get("path") or name))
         if not path or path == "." or ".." in Path(path).parts:
             raise SystemExit(f"{CONFIG_NAME}: {name}.path must be a directory inside the project")
@@ -132,6 +174,7 @@ def parse_agents(declared: dict) -> dict[str, dict]:
             "prefix": prefix,
             "focus": str(spec.get("focus") or "").strip(),
             "model": model,
+            "model_by_size": dict(by_size),
         }
 
     prefixes = [a["prefix"] for a in agents.values()]
@@ -144,11 +187,79 @@ def parse_agents(declared: dict) -> dict[str, dict]:
     return agents
 
 
-def model_for(agent: dict, harness: str) -> str:
-    model = agent.get("model")
+def plugin_agents(declared: dict) -> dict[str, dict]:
+    """The `supervisor` and `research` blocks, validated: {name: {"model", "effort"}}.
+    Only the agents the config names; an absent one keeps the plugin's defaults."""
+    out = {}
+    for name in PLUGIN_AGENTS:
+        spec = declared.get(name)
+        if spec is None:
+            continue
+        if not isinstance(spec, dict):
+            raise SystemExit(f'{CONFIG_NAME}: "{name}" must be an object, e.g. {{"model": "opus", "effort": "high"}}')
+        unknown = [k for k in spec if k not in ("model", "effort")]
+        if unknown:
+            raise SystemExit(f"{CONFIG_NAME}: {name} takes only model and effort, not {', '.join(unknown)}")
+        model = spec.get("model") or ""
+        if not _model_ok(model):
+            raise SystemExit(f"{CONFIG_NAME}: {name}.model must be a model name, or an object "
+                             f"mapping harnesses to model names")
+        effort = str(spec.get("effort") or "")
+        if effort and effort not in EFFORTS:
+            raise SystemExit(f"{CONFIG_NAME}: {name}.effort must be one of {', '.join(EFFORTS)}, not {effort!r}")
+        if model or effort:
+            out[name] = {"model": model, "effort": effort}
+    return out
+
+
+def away_settings(declared: dict) -> dict:
+    """{"paid_budget_usd": float, "allow": [limits lifted]}, validated."""
+    raw = declared.get("away") or {}
+    if not isinstance(raw, dict):
+        raise SystemExit(f'{CONFIG_NAME}: "away" must be an object, e.g. {{"paid_budget_usd": 1}}')
+    unknown = [k for k in raw if k not in ("paid_budget_usd", "allow")]
+    if unknown:
+        raise SystemExit(f"{CONFIG_NAME}: away takes only paid_budget_usd and allow, not {', '.join(unknown)}")
+    budget = raw.get("paid_budget_usd", 0)
+    if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget < 0:
+        raise SystemExit(f"{CONFIG_NAME}: away.paid_budget_usd must be a number of dollars, 0 or more")
+    allow = raw.get("allow") or []
+    if not isinstance(allow, list) or any(a not in AWAY_LIMITS for a in allow):
+        raise SystemExit(f"{CONFIG_NAME}: away.allow lists limits to lift, from: {', '.join(AWAY_LIMITS)}")
+    return {"paid_budget_usd": float(budget), "allow": list(allow)}
+
+
+def _model_ok(model) -> bool:
+    return isinstance(model, str) or (isinstance(model, dict) and all(
+        isinstance(v, str) for v in model.values()))
+
+
+def _pick(model, harness: str) -> str:
     if isinstance(model, dict):
         return str(model.get(harness) or "")
     return str(model or "")
+
+
+def model_for(agent: dict, harness: str) -> str:
+    """The agent's own model: what its harness file names, and the default."""
+    return _pick(agent.get("model"), harness)
+
+
+def task_size(task: dict) -> str:
+    """small, medium or large; anything else (no size, the old `normal`) is medium."""
+    size = str(task.get("size") or "").strip().lower()
+    return size if size in SIZES else "medium"
+
+
+def model_for_task(agent: dict, harness: str, task: dict | None) -> str:
+    """The model for one task: the task's `model:`, else the agent's model for
+    the task's size, else the agent's model. '' means the harness default."""
+    if task:
+        if (own := str(task.get("model") or "").strip()):
+            return own
+        if (sized := _pick((agent.get("model_by_size") or {}).get(task_size(task)), harness)):
+            return sized
+    return model_for(agent, harness)
 
 
 def load(root: Path | None = None) -> dict:
@@ -178,6 +289,8 @@ def load(root: Path | None = None) -> dict:
         "workspace": workspace,
         "workspace_path": (root / workspace).resolve(),
         "agents": agents,
+        "plugin_agents": plugin_agents(declared),
+        "away": away_settings(declared),
     }
     # The original keys, for anything still asking for the two classic trees.
     for key in ("frontend", "backend"):

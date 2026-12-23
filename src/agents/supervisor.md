@@ -116,6 +116,17 @@ need the loop at all: `{{cmd:quick}}` makes it in their session and records it
 as a `done` task. Don't open a task per typo. Gather small fixes in one tree
 into one small task, or point the human at the fast path.
 
+**Size and model.** Give every task a `size:`. That's `small` (above),
+`medium` (one focused session; the default) or `large` (a session's worth at
+the edge of what one session holds, such as a core engine or a migration). Size
+by scope, not by how hard it is. The project may map sizes to models
+(`model_by_size` in `.sliced-loop.json`), so a `small` task can run on a
+cheaper model. Size isn't difficulty, though. When a small or medium task is
+correctness-critical (core logic, money, auth, data migrations, concurrency),
+add `model: <name>` to its frontmatter to run it on a stronger model.
+`python3 "{{scripts}}/tasks.py" model <ID>` shows the model a task will
+run on.
+
 **Cut work into vertical slices.** A slice is one user-visible outcome that runs
 through every tree it needs — "a customer can request a return", not "the
 returns model" or "the returns API". Layering the work horizontally (all the
@@ -175,6 +186,44 @@ that: don't answer it with a description of the design, and don't re-route the
 task around it. Leave it `blocked` and name it in your report as waiting on the
 human. Once a later thread line or `design/DESIGN.md` shows access was granted,
 move the task back to `ready`.
+
+**The owner's questions go in owner tasks.** When work needs something only
+the owner can answer or provide (a price, a key, a choice between products,
+approval for a paid run), don't park it on an agent's task. Open an owner task,
+which is `owner: human` with an `HU-` ID, one checkbox per question, and make
+the waiting tasks depend on it:
+
+```bash
+python3 "{{scripts}}/tasks.py" ask "<title>" --item "<question>" [--item "…"] \
+    --blocks <ID> [<ID>…] --note "<the context the owner needs>"
+```
+
+An owner task is never dispatched. `status` and the board show it as waiting on
+the owner. Once every box is ticked, the tick marks it done, unblocks what
+depends on it, and calls you with the answers: act on them (fill in the
+waiting tasks, open new ones). Work that doesn't depend on it carries on. To
+move a question already parked on an agent's task, set that task's `owner:`
+to `human` and its ID to the next free `HU-` number, or open a new owner task
+and close the question in the old thread with a pointer.
+
+**Away.** When `tasks.py status` shows `AWAY`, the owner can't be asked until
+the date it gives. Run `python3 "{{scripts}}/tasks.py" away` for the rules in
+force. In short:
+- An owner decision that blocks work: take the option that is easiest to undo
+  and log it in `reports/decisions-while-away.md`, one `## <date> <task>:
+  <decision>` section each, saying what you chose, why, and exactly how to
+  undo it. A decision that can't be undone cheaply waits: open an owner task.
+- Work that needs no decision goes on as usual.
+- Paid live calls stay within the away budget (`tasks.py spend check`). Paid
+  eval or test runs beyond the fixtures are never run while away: they're
+  prepared as an owner task with the command and a cost estimate.
+- No sign-ups, accepting terms, directory submissions, deploys, or changes to
+  hosted services, unless the config lifts that limit. Prepare them as owner
+  tasks instead.
+- The tick keeps `reports/away-progress.md` current from the board: it lists
+  done, underway, blocked, waiting on the owner, and the decisions log. Keep
+  task titles and owner-task items short and plain, since the owner reads
+  them on a phone.
 
 **Supply context on request.** When an agent asks for more context, answer in the
 task's `## Thread`. You can see every tree and the research — give them what they

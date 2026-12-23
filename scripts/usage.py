@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """How many tokens the project spent, and how much of the work had to be redone.
 
-    usage.py report [--by version|agent|task] [--since DATE] [--json]
+    usage.py report [--by version|agent|task|model] [--since DATE] [--json]
     usage.py compare A B          two plugin versions side by side, with the change
     usage.py mark VERSION --at T  backfill the version timeline (e.g. before tracking)
 
@@ -340,7 +340,10 @@ def grouped(by: str, since: str | None) -> tuple[dict[str, list[dict]], dict[str
         split += parts.values()
     sessions = split
     key = {"version": lambda s: s["version"], "agent": lambda s: s["agent"],
-           "task": lambda s: s["task"] or f"({s['agent']})"}[by]
+           "task": lambda s: s["task"] or f"({s['agent']})",
+           # The model a session mostly ran on: shows whether cheaper models on
+           # small tasks cost more in send-backs and extra sessions.
+           "model": lambda s: s["model"] or "?"}[by]
     groups: dict[str, list[dict]] = {}
     for s in sorted(sessions, key=lambda s: s["start"]):
         groups.setdefault(key(s), []).append(s)
@@ -357,13 +360,14 @@ def cmd_report(args: argparse.Namespace) -> int:
         for tid, ss in groups.items():
             w = work.get(tid, {})
             rows.append((tid, len(ss), sum(tokens(s) for s in ss), sum(s["output"] for s in ss),
-                         w.get("status", ""), w.get("sent_back", 0), w.get("size", "")))
+                         w.get("status", ""), w.get("sent_back", 0), w.get("size", ""),
+                         ",".join(sorted({s["model"].removeprefix("claude-") for s in ss if s["model"]}))))
         if args.json:
             print(json.dumps(rows))
             return 0
-        print(f"{'task':12} {'sessions':>8} {'tokens':>12} {'output':>9}  status       sent back  size")
+        print(f"{'task':12} {'sessions':>8} {'tokens':>12} {'output':>9}  status       sent back  size     model")
         for r in sorted(rows, key=lambda r: -r[2]):
-            print(f"{r[0]:12} {r[1]:>8} {r[2]:>12,} {r[3]:>9,}  {r[4]:12} {r[5]:>9}  {r[6]}")
+            print(f"{r[0]:12} {r[1]:>8} {r[2]:>12,} {r[3]:>9,}  {r[4]:12} {r[5]:>9}  {r[6]:8} {r[7]}")
         return 0
     data = {name: summarise(ss, work) for name, ss in groups.items()}
     if args.json:
@@ -419,7 +423,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="cmd", required=True)
     rp = sub.add_parser("report", help="tokens and rework, grouped")
-    rp.add_argument("--by", choices=["version", "agent", "task"], default="version")
+    rp.add_argument("--by", choices=["version", "agent", "task", "model"], default="version")
     rp.add_argument("--since", help="only sessions from this date or time")
     rp.add_argument("--json", action="store_true")
     rp.set_defaults(fn=cmd_report)

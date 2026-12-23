@@ -10,7 +10,8 @@ a UI and a server; many have more, such as a web app and a mobile app, or an
 API and a billing service. Each agent has:
 
 - **a name**, lowercase, e.g. `frontend`, `backend`, `mobile`, `billing`. Not
-  `supervisor` or `research`, which are the plugin's own agents.
+  `supervisor` or `research`, which are the plugin's own agents, and not
+  `human`, which owns the owner's own tasks (prefix `HU`).
 - **a role**. `ui` builds an interface and consumes contracts. `service` builds
   a server and publishes its contract for the others.
 - **a focus**, optional: what kind of code the tree holds, e.g. "React Native
@@ -71,6 +72,21 @@ Paths are relative to the repository root. The workspace defaults to
 `.claude/sliced-loop`. For a different one, write
 `{"workspace": "<dir>", "agents": {}}` to `.sliced-loop.json` before the first
 `add`.
+
+Then ask which model the **supervisor** should run on. It plans the slices,
+judges designs and accepts every task, so a stronger model pays off there more
+than anywhere: the default is `sonnet` at high effort, and `opus` is the usual
+upgrade. If the user picks one, add a block to `.sliced-loop.json`, with
+`effort` optional (`low`, `medium`, `high`, `xhigh` or `max`):
+
+```json
+"supervisor": {"model": "opus", "effort": "high"}
+```
+
+`"research"` takes the same block. Then run
+`python3 "{{scripts}}/agents.py" sync`. It writes a project-level copy of the
+agent carrying that model, so the model applies however the supervisor is
+started. Leave the block out to keep the default.
 
 ## 3. Create the workspace
 

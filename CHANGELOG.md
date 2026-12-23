@@ -3,6 +3,83 @@
 Notable changes to sliced-loop, newest first. Versions follow
 `.claude-plugin/plugin.json`.
 
+## 1.5.0 — 2026-12-22
+
+Choose the model per task and for the supervisor; wait out usage limits and
+resume by itself; and keep working sensibly while the owner is away, with the
+owner's questions in tasks of their own.
+
+### Added
+
+- **The supervisor's model.** A `"supervisor": {"model": …, "effort": …}`
+  block in `.sliced-loop.json`, and the same for `"research"`, validated like
+  agent models (effort: `low`, `medium`, `high`, `xhigh`, `max`).
+  `agents.py sync` writes a project-level copy of the agent with them, which
+  the loop and `supervise` start in place of the plugin's own. The headless
+  loop also passes `--model`, and `--effort` on Claude Code. `init` asks. The
+  default is unchanged.
+- **Usage limits are waited out.** A session that ends on a usage limit ("hit
+  your 5-hour limit · resets 9:30pm", `limit reached|<epoch>`, "try again in
+  N minutes") has its reset time recorded in `.state/limit.json`. The loop
+  skips ticks until then, without counting them as idle, and sleeps to a
+  minute after the reset. A supervisor cut short is rewound, so its tick
+  re-runs on the same digest. Each interrupted task is resumed at once,
+  without waiting out `STALE_AFTER_MINUTES`, and never while its agent still
+  has a session running. Detached sessions are checked when the next tick
+  reaps them. In chat, `supervise` records one with
+  `tasks.py limit set "<error>" --task <ID> [--rewind]`. `tasks.py limit`
+  shows it, and `limit off` lifts the wait.
+- **Owner tasks.** `owner: human`, IDs `HU-###`: the owner's questions and
+  inputs as checkboxes. They're never dispatched, and are shown as `OWNER` in
+  `status`, `tick.py plan` and on the board. Tasks that need one list it in
+  `depends_on`. Once every box is ticked, the tick marks it done, unblocks its
+  dependants in the same tick, and calls the supervisor with the answers.
+  `tasks.py ask "<title>" --item … --blocks <ID>…` opens one and blocks the
+  tasks named. `human` and `HU` are reserved in the config.
+- **Away mode.** `loop away [<date>]` / `loop back` (`loop.py --away --until`,
+  `--back`; `tasks.py away on|off`). While away:
+  - blocking owner decisions take the easy-to-undo option, logged in
+    `reports/decisions-while-away.md` with how to undo them;
+  - paid live calls stay within `"away": {"paid_budget_usd": N}`
+    (`tasks.py spend check|log`, `.state/spend.jsonl`), and paid evals beyond
+    the fixtures are only prepared, as owner tasks;
+  - no sign-ups, terms, directory submissions, deploys or hosted-service
+    changes, unless `"away": {"allow": […]}` lifts one. The scope hook refuses
+    common deploy and hosted-service commands from tree agents;
+  - each tick rewrites `reports/away-progress.md` when it changed: done,
+    underway, blocked, waiting on the owner, decisions made.
+
+- **`model_by_size`** per agent in `.sliced-loop.json`, mapping `small`,
+  `medium` and `large` to models. Values are a name, or one per harness, like
+  `model`, and are validated the same way.
+- **A task's own `model:` line** overrides the size map, for work that is
+  risky without being big. Precedence: task `model:` → `model_by_size[size]` →
+  agent `model`.
+- **`tasks.py model <ID>`** prints the model a task resolves to and why.
+- **`usage report --by model`**, and the model column in `--by task`, show
+  whether cheaper models bring more send-backs or extra sessions.
+- **Tests**: `python3 -m unittest discover -s tests` covers model precedence
+  and validation, the supervisor's model, limit parsing and the limit hold,
+  owner tasks, away mode, and the scope hook's away check.
+
+### Changed
+
+- **Sizes are `small | medium | large`.** The supervisor and `plan` set one on
+  every task, by scope, and add `model:` for correctness-critical work. A
+  missing size, or the old `normal`, reads as `medium`.
+- **Dispatch uses the task's model.** `dispatch.py` and `loop.py` pass it to
+  every harness, unless a custom `headless` command names a model.
+  `tick.py next --harness H` prints it on each `DISPATCH` line, and
+  `supervise` passes it to Claude Code's Agent tool.
+
+### Upgrading
+
+Update the plugin, run `agents.py sync`, and restart the harness. Without
+`model_by_size`, `model:` lines or a `supervisor` block, every agent runs on
+the model it did before. To move an owner question parked on an agent's task,
+set that task's `owner:` to `human` (and give it an `HU-` ID), or open an owner
+task with `tasks.py ask` and point to it from the old thread.
+
 ## 1.4.0 — 2026-12-22
 
 Lessons from a real project: two trees, 30+ tasks, from a 5-hour logic engine

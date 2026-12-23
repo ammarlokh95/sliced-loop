@@ -5,6 +5,7 @@
     loop.py --harness H [--every 15m] [--idle-ticks N] --detach      start in the background
     loop.py --stop | --status                                         for a running loop
     loop.py --pause | --unpause       finish in-flight work, report, then stop / call that off
+    loop.py --away [--until DATE] | --back   the owner is away / back
 
 `--detach` is what the loop command uses from chat: the loop runs on after the
 chat session ends, logging to <workspace>/.state/logs/loop.log.
@@ -33,6 +34,19 @@ task is dispatched and no review round runs; dead claims are still resumed.
 Once nothing is in flight, the supervisor records the state of every open task
 in its thread, checks nothing is left running, and writes a resume report to
 <workspace>/reports/. Then the loop ends. Starting it again lifts the pause.
+
+**Usage limits.** When a session ends on a usage limit ("You've hit your
+5-hour limit · resets 9:30pm"), the loop records the reset time in
+.state/limit.json and runs nothing until then: those ticks don't count as idle,
+and it sleeps to the reset rather than polling. A supervisor cut short is
+rewound, so the first tick after the reset gives it the same digest; each task
+the limit interrupted is resumed at once, from its last checkpoint.
+
+`--away` tells the supervisor and the agents the owner can't be asked: owner
+decisions take the easy-to-undo option and are logged, paid calls stay within
+"away.paid_budget_usd", sign-ups, terms, submissions, deploys and hosted-service
+changes wait, and reports/away-progress.md is kept current. `--back` ends it;
+so does the `--until` date passing.
 
 Ctrl-C stops the loop; a tick already running is allowed to finish.
 """
@@ -71,17 +85,30 @@ MAX_SESSIONS = 6  # agent sessions per tick, as the supervise command allows
 
 
 def run_round(harness: str, todo: list[dict]) -> list[str]:
-    """Run each dispatch as its own session, concurrently; one line per session."""
+    """Run each dispatch as its own session, concurrently; one line per session.
+    A session that ends on a usage limit records it, and its task is owed a resume."""
     def one(d: dict) -> str:
+        if d["resume"]:
+            tasklib.resumed(d["task"])
         code, last = dispatch.run_task(harness, d["agent"], d["task"], resume=d["resume"])
         kind = " (resume)" if d["resume"] else ""
-        return f"{d['agent']} {d['task']}{kind} exit {code}" + (f": {last}" if last else "")
+        model = tasklib.model_for_task(d["_task"], harness) if d.get("_task") else ""
+        line = (f"{d['agent']} {d['task']}{kind}{f' [{model}]' if model else ''} exit {code}"
+                + (f": {last}" if last else ""))
+        hit, until, why = dispatch.limit_hit(d["agent"], d["task"])
+        if hit:
+            info = tasklib.set_limit(until, why, [d["task"]])
+            line += f"\n        usage limit — {d['task']} resumes after {info['until_text']}"
+        return line
     with ThreadPoolExecutor(max_workers=max(1, len(todo))) as pool:
         return list(pool.map(one, todo))
 
 
-def tick(harness: str) -> tuple[bool, str, bool]:
-    """(quiet, summary, whether the loop should end now)."""
+def tick(harness: str) -> tuple[bool | None, str, bool]:
+    """(quiet, summary, whether the loop should end now). quiet is None for a
+    tick held by a usage limit: it counts neither as idle nor as active."""
+    if (lim := tasklib.usage_limit()):
+        return None, f"usage limit — nothing runs until {lim['until_text']}", False
     look = tickmod.plan(peek=True)
     human = look["waiting_on_human"]
     note = f"  ·  waiting on a human for access: {', '.join(human)} (see status)" if human else ""
@@ -107,6 +134,13 @@ def tick(harness: str) -> tuple[bool, str, bool]:
     if plan["supervisor"]:
         code, last = dispatch.run_supervisor(harness, tickmod.render(plan, harness))
         lines.append(f"supervisor ({'; '.join(plan['supervisor'])}) exit {code}" + (f": {last}" if last else ""))
+        hit, until, why = dispatch.limit_hit("supervisor", "tick")
+        if hit:
+            # Cut short: rewind, so the tick after the reset shows it the same digest.
+            info = tasklib.set_limit(until, why)
+            tickmod.rewind()
+            lines.append(f"usage limit — the supervisor was cut short; its tick re-runs after {info['until_text']}")
+            return False, "\n        ".join(lines) + note, False
         if plan["mode"] == "pause-report":
             if code == 0:
                 tasklib.set_pause("reported")
@@ -121,6 +155,8 @@ def tick(harness: str) -> tuple[bool, str, bool]:
             break
         lines += run_round(harness, todo)
         sessions += len(todo)
+        if tasklib.usage_limit():
+            break
         # Mechanical moves again, without advancing: what the agents changed
         # stays new for the next tick's supervisor. Ready work keeps going out
         # meanwhile; a review or a question waits for that supervisor.
@@ -214,6 +250,32 @@ def pause(on: bool) -> int:
     return 0
 
 
+def away(on: bool, until: str) -> int:
+    if on:
+        if until:
+            try:
+                from datetime import date
+                date.fromisoformat(until)
+            except ValueError:
+                raise SystemExit(f"--until wants a date like 2026-12-30, not {until!r}")
+        tasklib.set_away(True, until)
+        budget = tasklib.CFG["away"]["paid_budget_usd"]
+        limits = tasklib.away_limits()
+        print(f"away{f' until {until}' if until else ''}: owner decisions take the easy-to-undo option and are "
+              f"logged in reports/decisions-while-away.md; paid live calls stay within ${budget:.2f} "
+              f"(\"away.paid_budget_usd\"); "
+              + (f"no {tasklib.away_limit_text()}" if limits else "no hard limits (all lifted in config)")
+              + ". Progress: reports/away-progress.md." + ("" if running_loop() else
+                                                          " No loop is running — start one so work goes on."))
+    else:
+        was = tasklib.set_away(False)
+        print("welcome back — away mode is off" if was else "away mode was not on")
+        if was:
+            print("read reports/away-progress.md and reports/decisions-while-away.md; "
+                  "the owner's open tasks are listed by `tasks.py status`")
+    return 0
+
+
 def status() -> int:
     info = running_loop()
     if info:
@@ -226,6 +288,11 @@ def status() -> int:
     if (p := tasklib.paused()):
         print(f"paused since {p['since']}: " + ("the pause report is written" if p.get("reported")
                                                 else "finishing in-flight work"))
+    if (lim := tasklib.usage_limit()):
+        print(f"usage limit until {lim['until_text']}: nothing runs until then"
+              + (f"; then {', '.join(lim.get('interrupted', []))} resume" if lim.get("interrupted") else ""))
+    if (a := tasklib.away()):
+        print(f"away since {a['since']}" + (f" until {a['until']}" if a.get("until") else ""))
     try:
         idle = json.loads((tasklib.state_dir() / "idle.json").read_text()).get("count", 0)
         if info and idle:
@@ -268,6 +335,10 @@ def main() -> int:
     what.add_argument("--pause", action="store_true",
                       help="finish in-flight work, dispatch nothing new, write a resume report, then stop")
     what.add_argument("--unpause", action="store_true", help="call off a pause")
+    what.add_argument("--away", action="store_true",
+                      help="the owner is away: undoable decisions, a paid-call budget, no deploys or sign-ups")
+    what.add_argument("--back", action="store_true", help="the owner is back: end away mode")
+    parser.add_argument("--until", default="", metavar="DATE", help="with --away: the day it ends, e.g. 2026-12-30")
     args = parser.parse_args()
     cfg_module.require()
 
@@ -277,6 +348,8 @@ def main() -> int:
         return status()
     if args.pause or args.unpause:
         return pause(args.pause)
+    if args.away or args.back:
+        return away(args.away, args.until)
     if not args.harness:
         parser.error("--harness is required to run or start the loop")
     if args.detach:
@@ -304,7 +377,10 @@ def main() -> int:
     try:
         while True:
             quiet, line, end = tick(args.harness)
-            r = tasklib.record_tick(quiet, limit)
+            if quiet is None:
+                r = {"why": "held", "stop": False}  # a usage limit: neither idle nor active
+            else:
+                r = tasklib.record_tick(quiet, limit)
             if r["why"] == "idle" and limit:
                 line += f"  (idle {r['count']}/{limit})"
             print(f"{time.strftime('%H:%M')}  {line}", flush=True)
@@ -317,7 +393,11 @@ def main() -> int:
                 return 0
             if args.once:
                 return 0
-            for _ in range(args.every):
+            wait = args.every
+            if (lim := tasklib.usage_limit()):
+                # Sleep through it, and wake a minute after the reset.
+                wait = max(60, int(float(lim["until"]) - time.time()) + 60)
+            for _ in range(wait):
                 if STOPPING:
                     print(f"{time.strftime('%H:%M')}  stopped on request.", flush=True)
                     return 0

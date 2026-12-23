@@ -88,6 +88,11 @@ Spawn the `sliced-loop:supervisor` agent with the brief and this instruction:
 > 3. Seed `memory/decisions.md` with the cross-boundary calls you can make now —
 >    auth scheme, error envelope, pagination style, date and money representation.
 >    Leave genuinely open questions under "Open questions" rather than guessing.
+>    An open question that blocks particular tasks (a price, an account, a
+>    choice only the owner can make) also becomes an owner task:
+>    `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/tasks.py" ask "<title>" --item "<question>" --blocks <IDs>`,
+>    once those tasks exist. The board shows it as waiting on the owner, and
+>    the tasks it blocks go ahead once its boxes are ticked.
 > 4. Cut the scope into **vertical slices**. A slice is one user-visible outcome
 >    that runs through every tree it needs — "a customer can see their past
 >    orders", not "the order model" or "the API layer". Layering horizontally
@@ -97,9 +102,13 @@ Spawn the `sliced-loop:supervisor` agent with the brief and this instruction:
 >    database setup. Those come first, because everything depends on them.
 >    Size each task for one focused session — an endpoint group, or one screen
 >    with its states. Split a larger one where the halves can each be reviewed
->    on their own, and no further: every session pays a fixed startup. A task
->    that is one file, roughly under 30 lines, with no contract change gets
->    `size: small`: its owner closes it without a review round.
+>    on their own, and no further: every session pays a fixed startup. Give
+>    every task a `size:`, by scope: `small` (one file, roughly under 30 lines,
+>    no contract change; its owner closes it without a review round), `medium`
+>    (one focused session) or `large`. Sizes may pick the model a task runs
+>    on. Size isn't difficulty: for correctness-critical work (core logic,
+>    money, auth, migrations), add `model: <name>` to run it on a stronger
+>    model whatever its size.
 > 5. Open tasks in `<workspace>/tasks/` covering the **whole initial scope** as
 >    written in `PROJECT.md` — not just the first slice. Read end to end, the
 >    backlog should show the finished project. Work beyond that initial scope is

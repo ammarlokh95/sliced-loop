@@ -30,6 +30,9 @@ code — so nobody grades their own homework.
   - [The loop](#the-loop)
   - [When the loop stops](#when-the-loop-stops)
   - [Pausing](#pausing)
+  - [Usage limits](#usage-limits)
+  - [The owner's tasks](#the-owners-tasks)
+  - [Away mode](#away-mode)
   - [Small fixes](#small-fixes)
   - [Measuring usage](#measuring-usage)
   - [Agents](#agents)
@@ -72,7 +75,7 @@ anything it decided.
 **One agent per tree, as many trees as you have.** Two is the common case; add
 a mobile app or a second service whenever you like. Each agent gets a role (`ui`
 or `service`), an optional focus that shapes its brief, and optionally its own
-model.
+model. The supervisor's model can be set too.
 
 **Vertical slices.** Every task is one user-visible outcome through the trees it
 needs, so something works after the first slice instead of the last.
@@ -104,6 +107,19 @@ was learned carries in a per-agent memory file, condensed by its owner past
 session runs is re-dispatched as a resume. Otherwise one rate limit strands a
 task forever while every tick reports success. Agents leave a checkpoint line in
 the thread as they go, so a resume picks up where the last session stopped.
+
+**Usage limits waited out.** When a session hits its usage limit, the loop
+reads the reset time, sleeps through it, and resumes the interrupted tasks
+right after.
+
+**Your questions in one place.** What only you can answer goes in an owner task
+with checkboxes. The work that needs it waits; the rest carries on. Ticking the
+last box releases it.
+
+**Away mode.** Tell it you're away until a date. It takes only decisions that
+are easy to undo, logs each with how to undo it, keeps paid calls within a
+budget, deploys and signs up for nothing, and keeps a phone-sized progress
+report.
 
 **Reports on disk, not in your chat.** Plans, phase ends and pauses are written
 to `<workspace>/reports/`; you get a few lines and the path.
@@ -294,6 +310,8 @@ your conversation, and keeps going after the chat ends:
 | `stop` | stop it; a running tick finishes first |
 | `pause` | finish the current tasks, write a resume report, then stop (see [Pausing](#pausing)) |
 | `unpause` | call a pause off before it completes |
+| `away [<date>]` | you're away until that date: see [Away mode](#away-mode) |
+| `back` | end away mode |
 | `status` | whether it's running, its settings, and its latest tick lines |
 
 For example, `/sliced-loop:loop start 10m 8`. It's the same as running
@@ -363,6 +381,77 @@ wins over the default of 5.
 3. The loop stops. `loop start` lifts the pause and carries on. `loop unpause`
    calls the pause off before it completes.
 
+### Usage limits
+
+A session that hits its usage limit ("You've hit your 5-hour limit · resets
+9:30pm") ends mid-task. The loop handles that itself:
+
+1. It reads the reset time from the session's output and records it in
+   `<workspace>/.state/limit.json`. With no time in the message, it tries
+   again in an hour.
+2. It runs nothing until the reset, then wakes a minute after it. Those ticks
+   count as neither idle nor active, so a five-hour wait doesn't end the loop.
+3. A supervisor cut short is rewound, so the first tick after the reset gives
+   it the same digest.
+4. Each task the limit interrupted is resumed at once, from its last thread
+   checkpoint, without waiting the 45 minutes a silent claim takes to go
+   stale. A task whose agent still has a session running is never
+   dispatched again.
+
+In a chat session running `supervise` under `/loop`, the same applies once the
+command records the limit: `tasks.py limit set "<error text>" --task <ID>`
+(`--rewind` for a supervisor). `tasks.py limit` shows it and `limit off` lifts
+the wait early.
+
+### The owner's tasks
+
+Questions only you can answer, and inputs only you can give (a price, an API
+key, approval for a paid run), go in an **owner task**: `owner: human`, ID
+`HU-###`, one checkbox per item.
+
+```
+tasks.py ask "Pricing for launch" --item "Monthly price?" --item "Free tier limits?" --blocks BE-012 FE-020
+```
+
+Owner tasks are never dispatched. `status` lists them as `OWNER` lines, and the
+board shows them as waiting on you. The tasks they block depend on them and
+stay blocked. Write your answer under each item and tick it. Once every box is
+ticked, the next tick marks the task done, unblocks what waited on it, and
+calls the supervisor with your answers.
+
+To move a question parked on an agent's task, change that task's `owner:` to
+`human`, or open an owner task and point to it from the old thread.
+
+### Away mode
+
+`loop away 2026-12-30` tells the supervisor and the agents that you can't be
+asked until then. `loop back` ends it early.
+
+- **Decisions.** One that blocks work takes the option easiest to undo, and is
+  logged in `<workspace>/reports/decisions-while-away.md` with how to undo it.
+  One that can't be undone cheaply becomes an owner task. Work that needs no
+  decision carries on.
+- **Spending.** Paid live calls stay within a budget, which is 0 unless you set
+  one:
+
+  ```json
+  "away": { "paid_budget_usd": 1 }
+  ```
+
+  Agents check a call fits (`tasks.py spend check <usd>`) and log it
+  (`tasks.py spend log`, to `.state/spend.jsonl`). Paid eval or test runs
+  beyond the fixtures are never run while you're away. They're prepared as an
+  owner task with the command and a cost estimate.
+- **Hard limits.** No sign-ups, accepting terms, directory submissions, deploys
+  or changes to hosted services. `"away": {"allow": ["deploys"]}` lifts one
+  (`signups`, `terms`, `submissions`, `deploys`, `hosted`). The scope hook also
+  refuses common deploy and hosted-service commands from a tree agent while
+  you're away. Like every shell check, it's a guard rail.
+- **Progress.** Each tick rewrites `<workspace>/reports/away-progress.md` when
+  something changed: what's done, underway, blocked, waiting on you (with any
+  prepared commands), and how many decisions were made for you. It's short
+  enough to read on a phone.
+
 ### Small fixes
 
 A one-file change of roughly under 30 lines, with no contract change, costs more
@@ -388,7 +477,7 @@ things cheaper or more reliable. It reads two sources, with no model involved:
   finished task.
 
 ```
-usage report                      # by plugin version (default), or --by agent / --by task
+usage report                      # by plugin version (default), or --by agent / task / model
 usage compare 1.3.0 1.4.0         # side by side, with the change and better/worse
 usage mark 1.3.0 --at 2026-12-01  # label sessions from before versions were recorded
 ```
@@ -413,6 +502,48 @@ Every source tree has one agent, and it can only touch that tree:
   the agent's brief and where the supervisor sends work.
 - **model** (optional): the LLM that runs it. Give one name, or one per
   harness: `{"claude": "sonnet", "opencode": "anthropic/claude-sonnet-4-5"}`.
+- **model_by_size** (optional): a model per task size, in either form, e.g.
+  `{"small": "haiku", "large": "opus"}`. A size it doesn't name uses `model`.
+
+**Model per task.** Each task has a `size:`: `small`, `medium` (the default)
+or `large`. The supervisor sets it by scope. A task runs on the first of
+these that is set:
+
+1. its own `model:` line, which the supervisor adds for correctness-critical
+   work of any size (core logic, money, auth, migrations)
+2. its agent's `model_by_size` entry for its size
+3. its agent's `model`
+
+For example, cheap models on small fixes and a strong one where it counts:
+
+```json
+"backend": { "path": "api", "role": "service", "model": "sonnet",
+             "model_by_size": { "small": "haiku", "large": "opus" } }
+```
+
+`tasks.py model <ID>` prints the model a task resolves to, and why. The
+headless loop passes it to every harness, unless your custom `headless` command
+names a model itself. In a Claude Code session, `supervise` passes it to the
+Agent tool, which takes the short names (`haiku`, `sonnet`, `opus`).
+OpenCode and Codex in-session agents always run on their agent file's model.
+To see whether cheaper models on small tasks cost more in rework, run
+`usage report --by model`.
+
+**The supervisor's model.** The supervisor plans the slices, judges designs
+and accepts every task, so a stronger model pays off there more than anywhere.
+It runs on `sonnet` at high effort unless the config says otherwise:
+
+```json
+"supervisor": { "model": "opus", "effort": "high" },
+"research":   { "model": "sonnet" }
+```
+
+`model` takes a name or one per harness. `effort` is `low`, `medium`, `high`,
+`xhigh` or `max` (Claude Code and Codex). `agents.py sync` writes a
+project-level copy of the agent carrying them, so the model applies whether
+the loop starts the supervisor or a chat session does. The headless loop also
+passes them on the command line. Remove the block, sync, and the plugin's own
+agent applies again.
 
 **Adding a source directory later.** Use this for a mobile app, a second
 service, an admin panel:
@@ -503,8 +634,10 @@ Runtime state (the tick snapshot, anything cached later) goes in
 `harnesses` lists where agent files are generated; `agents.py sync --harness X`
 adds one. Other optional keys: `idle_ticks` (see [When the loop stops](#when-the-loop-stops)),
 `commit: false` to stop agents committing, `commit_workspace: false` to commit
-only the trees (see [Repositories and commits](#repositories-and-commits)), and
-`headless` (see [The loop](#the-loop)).
+only the trees (see [Repositories and commits](#repositories-and-commits)),
+`headless` (see [The loop](#the-loop)), `supervisor` and `research` (see
+[Agents](#agents)), and `away` (see [Away mode](#away-mode)). No agent can be
+named `human` or use the `HU` prefix: those are the owner's tasks.
 
 Any layout works, as long as no tree sits inside another or inside the
 workspace. The hook, the CLI, the board and every agent brief read this file
@@ -605,6 +738,14 @@ else — the plugin has no dependencies of its own.
 - **`usage` reads Claude Code transcripts only.** On other harnesses it reports
   rework but not tokens, and a comparison is only as fair as the work in each
   period is alike.
+- **Away mode's limits are rules, not walls.** The agents follow them, and the
+  scope hook catches the common deploy and hosted-service commands, but a paid
+  call or a sign-up through some other route isn't detected. The spend log
+  holds only what agents report.
+- **A usage limit is read from the session's output.** The loop recognises
+  Claude Code's limit messages and common rate-limit errors. Another harness
+  wording it differently is treated as an ordinary failure, and its task
+  resumes once its claim goes stale.
 - **`size: small` and `quick` trust the size call.** Nobody reviews that work
   before it lands, so the supervisor keeps both to one file, about 30 lines,
   and no contract change.

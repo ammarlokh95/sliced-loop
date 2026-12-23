@@ -28,6 +28,14 @@ is needed.
   Tell the user to restart the harness if it registers agents at startup, and
   end the tick.
 - **`SYNC`**: run `python3 "{{scripts}}/agents.py" sync`, then do the same.
+- **`LIMITED`**: a usage limit is in force until the time it gives. Say so in
+  one line and end the tick, without recording it as quiet or active. The
+  first tick after the reset resumes what the limit interrupted.
+- **`AWAY`**: the owner is away. Carry on as the plan says; the supervisor's
+  digest carries the away rules, and the tick keeps
+  `<workspace>/reports/away-progress.md` current.
+- **`OWNER`**: the owner's open tasks (`HU-`). They're never dispatched.
+  Don't act on them; mention them in your report line.
 - **`PAUSED`**: the pause report is written. End the tick and, on Claude, the
   loop, as for `STOP` below. `{{cmd:loop}} start` lifts the pause.
 - **`PAUSING`**: the human asked to finish in-flight work and then stop. The
@@ -53,7 +61,9 @@ is needed.
 If it printed **`SUPERVISOR not needed`**, skip this step. Don't spawn the
 supervisor to look around.
 
-If it printed **`SUPERVISOR needed`**, {{spawn:supervisor}}. Pass it
+If it printed **`SUPERVISOR needed`**, spawn the agent that line names
+(`supervisor` when the project configures its model, which its agent file
+carries; otherwise the plugin's own). Pass it
 everything from `DIGEST` to the end of the output, verbatim: the digest of the
 tasks it must decide, and its instructions for the tick. Don't add files or
 summaries of your own. The digest is what keeps its session small.
@@ -69,22 +79,44 @@ the tick (and the loop, as for `STOP`):
 python3 "{{scripts}}/tasks.py" pause reported
 ```
 
+**If a session hits a usage limit.** When the supervisor or an agent you spawned
+comes back with a usage-limit error ("You've hit your … limit · resets 9:30pm"),
+record it, pass the error text verbatim, and end the tick:
+
+```bash
+python3 "{{scripts}}/tasks.py" limit set "<the error text>" [--task <ID>…] [--rewind]
+```
+
+`--task` names each task whose agent the limit cut off. `--rewind` is for a
+supervisor cut short, so its tick re-runs on the same digest. Until the reset,
+the plan prints `LIMITED`; after it, each interrupted task is listed as a
+`(resume)` at once. Never re-dispatch a task whose agent is still running.
+
 ## 3. Dispatch
 
 After the supervisor, if it ran, get the dispatch list again, since its
 decisions change it:
 
 ```bash
-python3 "{{scripts}}/tick.py" next
+python3 "{{scripts}}/tick.py" next --harness {{harness}}
 ```
 
 Each `DISPATCH <agent> <task>` line is an agent that isn't busy, with its
-highest-priority ready task. Wake exactly those and no others.
+highest-priority ready task. Wake exactly those and no others. A
+`[model <name>]` on the line is the model that task runs on: its own `model:`,
+or its agent's model for its size.
 
 <!-- if:inproc -->
 Spawn each one, concurrently, with its task ID and a reminder to follow the
 session loop in its brief: read its memory file, claim the task, complete it,
 update memory, commit, report, and stop.
+<!-- endif -->
+<!-- if:claude -->
+Pass the line's model as the Agent tool's `model`, when the line names one.
+<!-- endif -->
+<!-- if:opencode,codex -->
+This harness runs each agent on the model its agent file names; a
+`[model …]` on the line applies only to the headless loop.
 <!-- endif -->
 <!-- if:opencode -->
 Use the task tool with `subagent_type` set to the agent's name.
