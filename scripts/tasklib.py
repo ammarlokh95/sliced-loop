@@ -533,3 +533,271 @@ def model_for_task(task: dict, harness: str) -> str:
     """The model `task` runs on in `harness` ('' = the harness default)."""
     agent = AGENTS.get(task.get("owner", ""))
     return cfg_module.model_for_task(agent, harness, task) if agent else ""
+
+
+# --- the owner's own tasks ----------------------------------------------------
+#
+# `owner: human` (IDs HU-###) holds what only the owner can answer or provide:
+# questions, keys, a paid run to approve. Never dispatched. A task that needs
+# the answer lists it in `depends_on` and stays blocked until it is done. The
+# owner ticks its checkboxes; once every one is ticked, the tick marks it done.
+
+HUMAN = cfg_module.HUMAN
+CHECKBOX = re.compile(r"^\s*[-*] \[([ xX])\]\s*(.*)$")
+
+
+def is_human(task: dict) -> bool:
+    return task.get("owner") == HUMAN
+
+
+def checklist(task: dict) -> list[tuple[bool, str]]:
+    """(ticked, text) for each checkbox outside the thread."""
+    out = []
+    in_thread = False
+    for line in task.get("body", "").splitlines():
+        if line.startswith("## "):
+            in_thread = line.startswith("## Thread")
+            continue
+        if not in_thread and (m := CHECKBOX.match(line)):
+            out.append((m.group(1) != " ", m.group(2).strip()))
+    return out
+
+
+def human_waiting(tasks: list[dict]) -> list[dict]:
+    """The owner's open tasks, highest priority first."""
+    return by_priority([t for t in tasks if is_human(t) and t["status"] != "done"])
+
+
+# --- away mode ----------------------------------------------------------------
+#
+# The owner is away and can't be asked. Decisions take the easy-to-undo option
+# and are logged; paid calls stay within a budget; sign-ups, terms, directory
+# submissions, deploys and changes to hosted services wait (AWAY_LIMITS), unless
+# the config's "away.allow" lifts one.
+
+def away_file() -> Path:
+    return state_dir() / "away.json"
+
+
+def away() -> dict | None:
+    """The away period in force, or None: {"since", "until"} (until may be '').
+    An `until` in the past has ended it."""
+    try:
+        info = json.loads(away_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    until = str(info.get("until") or "")
+    if until and until < date.today().isoformat():
+        return None
+    return info
+
+
+def set_away(on: bool, until: str = "") -> dict | None:
+    if not on:
+        was = away()
+        away_file().unlink(missing_ok=True)
+        return was
+    info = {"since": time.strftime("%Y-%m-%d %H:%M"), "until": until}
+    away_file().parent.mkdir(parents=True, exist_ok=True)
+    away_file().write_text(json.dumps(info), encoding="utf-8")
+    return info
+
+
+def away_limits() -> list[str]:
+    """The hard limits in force while away: AWAY_LIMITS less what config allows."""
+    allow = set(CFG["away"]["allow"])
+    return [l for l in cfg_module.AWAY_LIMITS if l not in allow]
+
+
+def away_limit_text() -> str:
+    """The limits in force, in words."""
+    return ", ".join(cfg_module.LIMIT_LABELS[l] for l in away_limits())
+
+
+def spend_file() -> Path:
+    return state_dir() / "spend.jsonl"
+
+
+def spends(since: str = "") -> list[dict]:
+    """Logged paid calls, oldest first; `since` is a "YYYY-MM-DD HH:MM" stamp."""
+    out = []
+    try:
+        lines = spend_file().read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not since or str(row.get("at", "")) >= since:
+            out.append(row)
+    return out
+
+
+def log_spend(usd: float, what: str, agent: str = "", task: str = "") -> dict:
+    row = {"at": time.strftime("%Y-%m-%d %H:%M"), "usd": round(float(usd), 4), "what": what,
+           "agent": agent, "task": task}
+    spend_file().parent.mkdir(parents=True, exist_ok=True)
+    with open(spend_file(), "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\n")
+    return row
+
+
+def budget_left() -> tuple[float, float, float]:
+    """(budget, spent since the away period began, left). Outside away mode the
+    budget is not in force, and left is inf."""
+    info = away()
+    budget = CFG["away"]["paid_budget_usd"]
+    if not info:
+        return budget, 0.0, float("inf")
+    spent = sum(float(r.get("usd") or 0) for r in spends(info.get("since", "")))
+    return budget, spent, budget - spent
+
+
+# --- usage limits ---------------------------------------------------------------
+#
+# A harness that hits its usage limit ("You've hit your 5-hour limit · resets
+# 9:30pm") ends the session mid-task. The loop records when the limit resets,
+# skips ticks until then, and resumes each interrupted task at once — without
+# waiting the STALE_AFTER_MINUTES a silent claim needs.
+
+LIMIT_TEXT = re.compile(
+    r"(hit your [\w -]{0,30}limit|usage limit (reached|exceeded)|limit reached\s*[|∙·]"
+    r"|rate_limit_error|\b429\b.{0,60}(rate|limit)|out of (extra )?usage)", re.I)
+RESET_EPOCH = re.compile(r"limit reached\|(\d{10})")
+RESET_AT = re.compile(
+    r"resets?\s+(?:at\s+)?(?:(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2}),?\s+(?:at\s+)?)?"
+    r"(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap]\.?m\.?)?(?:\s*\((?P<tz>[A-Za-z_/+-]+)\))?", re.I)
+RETRY_IN = re.compile(r"(?:try again|retry) (?:in|after) (\d+)\s*(s|sec|seconds?|m|min|minutes?|h|hours?)\b", re.I)
+LIMIT_FALLBACK_MINUTES = 60  # when the message gives no reset time
+MONTHS = {m: i for i, m in enumerate(("jan feb mar apr may jun jul aug sep oct nov dec").split(), 1)}
+
+
+def limit_in_text(text: str, now: float | None = None) -> tuple[bool, float | None, str]:
+    """(was a usage limit hit, when it resets as epoch seconds or None, the line)."""
+    for line in reversed(text.splitlines()[-40:]):
+        if LIMIT_TEXT.search(line):
+            return True, parse_reset(line, now), line.strip()[:200]
+    return False, None, ""
+
+
+def parse_reset(text: str, now: float | None = None) -> float | None:
+    from datetime import datetime, timedelta
+    now = time.time() if now is None else now
+    if (m := RESET_EPOCH.search(text)):
+        return float(m.group(1))
+    if (m := RETRY_IN.search(text)):
+        unit = m.group(2)[0].lower()
+        return now + int(m.group(1)) * {"s": 1, "m": 60, "h": 3600}[unit]
+    m = RESET_AT.search(text)
+    if not m or (not m.group("ap") and not m.group("m")):
+        return None  # "resets 9" alone is too thin to trust
+    tz = None
+    if m.group("tz"):
+        try:
+            from zoneinfo import ZoneInfo
+            tz = ZoneInfo(m.group("tz"))
+        except Exception:  # unknown zone: read it as local time
+            tz = None
+    hour, minute = int(m.group("h")), int(m.group("m") or 0)
+    ap = (m.group("ap") or "").lower().replace(".", "")
+    if ap == "pm" and hour < 12:
+        hour += 12
+    elif ap == "am" and hour == 12:
+        hour = 0
+    if hour > 23 or minute > 59:
+        return None
+    base = datetime.fromtimestamp(now, tz) if tz else datetime.fromtimestamp(now)
+    try:
+        when = base.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if m.group("mon") and m.group("mon").lower() in MONTHS:
+            when = when.replace(month=MONTHS[m.group("mon").lower()], day=int(m.group("day")))
+            if when.timestamp() < now - 86400:
+                when = when.replace(year=when.year + 1)
+        elif when.timestamp() <= now:
+            when += timedelta(days=1)
+    except ValueError:
+        return None
+    return when.timestamp()
+
+
+def limit_file() -> Path:
+    return state_dir() / "limit.json"
+
+
+def _read_limit() -> dict:
+    try:
+        return json.loads(limit_file().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def usage_limit(now: float | None = None) -> dict | None:
+    """The usage limit in force, or None: {"until", "until_text", "line", "at"}."""
+    info = _read_limit()
+    now = time.time() if now is None else now
+    return info if info.get("until") and float(info["until"]) > now else None
+
+
+def set_limit(until: float | None, line: str = "", tasks: list[str] | None = None) -> dict:
+    """Record a usage limit; `tasks` are claims whose sessions it ended."""
+    info = _read_limit()
+    until = until or time.time() + LIMIT_FALLBACK_MINUTES * 60
+    # Several sessions hit the same limit: keep the latest reset.
+    info["until"] = max(float(info.get("until") or 0), until)
+    info["until_text"] = time.strftime("%Y-%m-%d %H:%M", time.localtime(info["until"]))
+    info["line"] = line or info.get("line", "")
+    info["at"] = time.strftime("%Y-%m-%d %H:%M")
+    info["interrupted"] = sorted(set(info.get("interrupted", [])) | set(tasks or []))
+    limit_file().parent.mkdir(parents=True, exist_ok=True)
+    limit_file().write_text(json.dumps(info, indent=2), encoding="utf-8")
+    return info
+
+
+def clear_limit() -> None:
+    """Lift the wait now. Interrupted claims stay owed their resume."""
+    info = _read_limit()
+    if info:
+        info["until"] = 0
+        limit_file().write_text(json.dumps(info, indent=2), encoding="utf-8")
+
+
+def interrupted() -> list[str]:
+    """Tasks whose sessions a usage limit ended, still to resume."""
+    return list(_read_limit().get("interrupted", []))
+
+
+def resumed(task_id: str) -> None:
+    """A resume of `task_id` went out: it is no longer waiting on one."""
+    info = _read_limit()
+    if task_id in info.get("interrupted", []):
+        info["interrupted"].remove(task_id)
+        limit_file().write_text(json.dumps(info, indent=2), encoding="utf-8")
+
+
+def reap_sessions() -> list[str]:
+    """Clear the locks of detached sessions that have ended, noting any that a
+    usage limit ended. Returns the tasks those were on."""
+    cut = []
+    folder = state_dir() / "running"
+    for lock in sorted(folder.glob("*.json")) if folder.is_dir() else []:
+        try:
+            info = json.loads(lock.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if alive(int(info.get("pid", 0))):
+            continue
+        try:
+            text = Path(info.get("log", "")).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            text = ""
+        hit, until, line = limit_in_text(text)
+        if hit:
+            task = str(info.get("task", ""))
+            owned = lock.stem in OWNERS and task
+            set_limit(until, line, [task] if owned else [])
+            if owned:
+                cut.append(task)
+        lock.unlink(missing_ok=True)
+    return cut

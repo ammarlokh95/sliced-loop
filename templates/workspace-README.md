@@ -12,7 +12,8 @@ and status change passes through here.
 ├── capabilities/       <service>/ — what each service exposes (it writes, the rest read)
 ├── memory/             <agent>.md per agent · decisions.md
 ├── design/             DESIGN.md — where the designs live and how to reach them
-├── reports/            the supervisor's plan, phase and pause reports
+├── reports/            plan, phase and pause reports · away-progress.md and
+│                       decisions-while-away.md while the owner is away
 └── research/           findings, with sources
 ```
 
@@ -102,6 +103,33 @@ A request to a service must state the contract precisely — method, path,
 auth, request body, response JSON with field types, status codes, error shape,
 pagination. "I need the user's orders" is not a request; the endpoint signature
 is.
+
+## The owner's tasks
+
+What only the owner can answer or provide (a price, a key, an account, approval
+for a paid run) goes in an **owner task**: `owner: human`, ID `HU-###`, one
+checkbox per item. It's never dispatched; `status` and the board show it as
+waiting on you. Tasks that need it list it in `depends_on` and stay blocked.
+Answer under each item and tick it; once every box is ticked, the loop marks
+the task done, the tasks waiting on it go ahead, and the supervisor acts on the
+answers. Open one with
+`tasks.py ask "<title>" --item "<question>" --blocks <ID>`. To move a question
+parked on an agent's task, set that task's `owner:` to `human`.
+
+## Away mode
+
+`loop away <date>` tells everyone the owner can't be asked. Until `loop back`
+or that date:
+- a decision that blocks work takes the option easiest to undo, logged in
+  `reports/decisions-while-away.md` with how to undo it; one that can't be
+  undone cheaply becomes an owner task. Other work carries on.
+- paid live calls stay within `"away": {"paid_budget_usd": N}` in
+  `.sliced-loop.json`. Each is logged with `tasks.py spend log`, to
+  `.state/spend.jsonl`. Paid eval or test runs beyond the fixtures aren't run,
+  only prepared as an owner task with the command and a cost estimate.
+- no sign-ups, accepting terms, directory submissions, deploys or changes to
+  hosted services, unless `"away": {"allow": [...]}` lifts one.
+- `reports/away-progress.md` is kept current for reading on a phone.
 
 ## Answering a question
 

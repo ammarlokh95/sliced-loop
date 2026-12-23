@@ -89,21 +89,35 @@ def command_for(harness: str, root: Path, agent: str | None, prompt: str,
     if "{prompt}" not in template:
         raise SystemExit(f'headless command for {harness} has no "{{prompt}}" placeholder')
     # The task's model (its `model:`, else the agent's model for its size, else
-    # the agent's own), unless a custom command already names one.
+    # the agent's own), unless a custom command already names one. The
+    # supervisor and research take theirs from their config blocks.
     model = model_for(harness, agent, task)
-    if model and not custom:
+    effort = effort_for(harness, agent)
+    if (model or effort) and not custom:
         at = template.index("{prompt}")
         if at and template[at - 1] in ("-p", "--prompt"):  # an option whose value is the prompt
             at -= 1
-        template[at:at] = [MODEL_FLAG[harness], model]
+        extra = [MODEL_FLAG[harness], model] if model else []
+        if effort and harness == "claude":
+            extra += ["--effort", effort]
+        template[at:at] = extra
     return [prompt if part == "{prompt}" else part for part in template]
 
 
 def model_for(harness: str, agent: str | None, task: str | None) -> str:
+    if agent in build.PLUGIN_AGENTS:
+        return cfg_module._pick(tasklib.CFG["plugin_agents"].get(agent, {}).get("model"), harness)
     if agent not in tasklib.AGENTS:
         return ""
     found = next((t for t in tasklib.load_tasks() if t["id"] == task), None) if task else None
     return cfg_module.model_for_task(tasklib.AGENTS[agent], harness, found)
+
+
+def effort_for(harness: str, agent: str | None) -> str:
+    """The supervisor's or research's configured effort (Claude Code only)."""
+    if agent in build.PLUGIN_AGENTS and harness == "claude":
+        return tasklib.CFG["plugin_agents"].get(agent, {}).get("effort", "")
+    return ""
 
 
 def agent_env(agent: str | None, root: Path) -> dict:
@@ -122,8 +136,13 @@ def agent_env(agent: str | None, root: Path) -> dict:
 
 
 def native_name(harness: str, agent: str | None) -> str | None:
-    # Claude Code namespaces a plugin's own agents.
+    # Claude Code namespaces a plugin's own agents — unless agents.py sync wrote
+    # a project-level copy carrying this project's model, which keeps its bare name.
     if agent and harness == "claude" and agent in build.PLUGIN_AGENTS:
+        local = tasklib.ROOT / ".claude" / "agents" / f"{agent}.md"
+        import agents as agents_mod
+        if local.is_file() and agents_mod.is_generated(local):
+            return agent
         return f"{build.PREFIX}:{agent}"
     return agent
 
@@ -244,6 +263,19 @@ def run_supervisor(harness: str, tick_text: str) -> tuple[int, str]:
     code = launch(harness, "supervisor", brief + tick_text, wait=True, label="tick",
                   native_agent=native, quiet=True)
     return code, last_line("supervisor", "tick")
+
+
+def limit_hit(agent: str, label: str) -> tuple[bool, float | None, str]:
+    """Did the latest session for (agent, label) end on a usage limit?
+    (hit, reset time as epoch seconds or None, the line that said so)."""
+    logs = sorted((tasklib.state_dir() / "logs").glob(f"*-{agent}-{label}.log"))
+    if not logs:
+        return False, None, ""
+    try:
+        text = logs[-1].read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False, None, ""
+    return tasklib.limit_in_text(text)
 
 
 def last_line(agent: str, label: str) -> str:

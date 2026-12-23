@@ -22,6 +22,11 @@ registered as a project agent, so `sync` writes one file per agent:
 Gemini CLI and Cursor run tree agents as headless sessions from the same
 template (dispatch.py), so they need no files.
 
+A "supervisor" or "research" block in .sliced-loop.json ({"model": "opus",
+"effort": "high"}) makes `sync` write a project-level copy of that plugin agent
+with the project's model, beside the tree agents. Remove the block and the
+copy goes, and the plugin's own agent applies again.
+
 Which harnesses a project uses is kept under "harnesses" in .sliced-loop.json;
 `--harness` adds one. Generated files point at this plugin by absolute path, so
 they are machine-specific: `sync` gitignores them, and the status command says
@@ -146,15 +151,28 @@ def is_generated(path: Path) -> bool:
         return False
 
 
+def wanted_files(cfg: dict, h: str) -> dict[str, str]:
+    """Every generated agent file for harness `h`: the tree agents, and the
+    plugin agents the config gives a model or effort."""
+    out = {}
+    for name, spec in cfg["agents"].items():
+        rel, text = build.tree_agent_file(name, spec, h)
+        out[rel] = text
+    for name, spec in cfg.get("plugin_agents", {}).items():
+        rel, text = build.plugin_agent_file(name, spec, h)
+        out[rel] = text
+    return out
+
+
 def sync(cfg: dict, force: bool = False) -> list[str]:
     """Write every tree agent's file for every registered harness; remove
     generated files for agents that no longer exist. Returns what changed."""
     root, changed, written = cfg["root"], [], []
     for h in registered_harnesses(root):
-        wanted, notes = {}, {}
-        for name, spec in cfg["agents"].items():
-            rel, text = build.tree_agent_file(name, spec, h)
-            wanted[rel] = text
+        wanted, notes = wanted_files(cfg, h), {}
+        for name, spec in [*cfg["agents"].items(), *cfg.get("plugin_agents", {}).items()]:
+            rel = build.tree_agent_file(name, spec, h)[0] if name in cfg["agents"] else \
+                build.plugin_agent_file(name, spec, h)[0]
             model = cfg_module.model_for(spec, h)
             if h == "opencode" and model and "/" not in model:
                 notes[rel] = (f"note    {name}: model {model!r} is not an OpenCode provider/model id, "
@@ -188,8 +206,7 @@ def stale(cfg: dict) -> list[str]:
     """Why the registered agent files need a sync, if they do."""
     root, why = cfg["root"], []
     for h in registered_harnesses(root):
-        for name, spec in cfg["agents"].items():
-            rel, text = build.tree_agent_file(name, spec, h)
+        for rel, text in wanted_files(cfg, h).items():
             dest = root / rel
             if not dest.exists():
                 why.append(f"{rel} is missing")
@@ -215,8 +232,15 @@ def cmd_list(cfg: dict) -> int:
     print("  ".join(h.ljust(w) for h, w in zip(head, widths)) + "  focus")
     for r in rows:
         print("  ".join(v.ljust(w) for v, w in zip(r[:6], widths)) + f"  {r[6]}")
-    print(f"\nplugin agents: supervisor (plans, accepts; reads everything), "
-          f"research (answers questions; writes {cfg['workspace']}/research/)")
+    pa = cfg.get("plugin_agents", {})
+    def own(name: str) -> str:
+        spec = pa.get(name)
+        if not spec:
+            return "plugin default model"
+        m = spec["model"] if isinstance(spec["model"], str) else json.dumps(spec["model"])
+        return ", ".join(x for x in (f"model {m}" if m else "", f"effort {spec['effort']}" if spec["effort"] else "") if x)
+    print(f"\nplugin agents: supervisor (plans, accepts; reads everything; {own('supervisor')}), "
+          f"research (answers questions; writes {cfg['workspace']}/research/; {own('research')})")
     print(f"a ui agent consumes contracts; a service publishes its own in capabilities/<name>/. "
           f"Task IDs use the agent's prefix: {', '.join(a['prefix'] + '-001' for a in cfg['agents'].values())}.")
     return 0

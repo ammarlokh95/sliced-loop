@@ -28,6 +28,14 @@ is needed.
   Tell the user to restart the harness if it registers agents at startup, and
   end the tick.
 - **`SYNC`**: run `python3 "{{scripts}}/agents.py" sync`, then do the same.
+- **`LIMITED`**: a usage limit is in force until the time it gives. Say so in
+  one line and end the tick, without recording it as quiet or active. The
+  first tick after the reset resumes what the limit interrupted.
+- **`AWAY`**: the owner is away. Carry on as the plan says; the supervisor's
+  digest carries the away rules, and the tick keeps
+  `<workspace>/reports/away-progress.md` current.
+- **`OWNER`**: the owner's open tasks (`HU-`). They're never dispatched.
+  Don't act on them; mention them in your report line.
 - **`PAUSED`**: the pause report is written. End the tick and, on Claude, the
   loop, as for `STOP` below. `{{cmd:loop}} start` lifts the pause.
 - **`PAUSING`**: the human asked to finish in-flight work and then stop. The
@@ -53,7 +61,9 @@ is needed.
 If it printed **`SUPERVISOR not needed`**, skip this step. Don't spawn the
 supervisor to look around.
 
-If it printed **`SUPERVISOR needed`**, {{spawn:supervisor}}. Pass it
+If it printed **`SUPERVISOR needed`**, spawn the agent that line names
+(`supervisor` when the project configures its model, which its agent file
+carries; otherwise the plugin's own). Pass it
 everything from `DIGEST` to the end of the output, verbatim: the digest of the
 tasks it must decide, and its instructions for the tick. Don't add files or
 summaries of your own. The digest is what keeps its session small.
@@ -68,6 +78,19 @@ the tick (and the loop, as for `STOP`):
 ```bash
 python3 "{{scripts}}/tasks.py" pause reported
 ```
+
+**If a session hits a usage limit.** When the supervisor or an agent you spawned
+comes back with a usage-limit error ("You've hit your … limit · resets 9:30pm"),
+record it, pass the error text verbatim, and end the tick:
+
+```bash
+python3 "{{scripts}}/tasks.py" limit set "<the error text>" [--task <ID>…] [--rewind]
+```
+
+`--task` names each task whose agent the limit cut off. `--rewind` is for a
+supervisor cut short, so its tick re-runs on the same digest. Until the reset,
+the plan prints `LIMITED`; after it, each interrupted task is listed as a
+`(resume)` at once. Never re-dispatch a task whose agent is still running.
 
 ## 3. Dispatch
 

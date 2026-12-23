@@ -55,11 +55,12 @@ class Handler(BaseHTTPRequestHandler):
         if route in ("/", "/index.html"):
             return self._send(200, (BOARD_DIR / "index.html").read_bytes(), "text/html; charset=utf-8")
         if route == "/api/tasks":
-            return self._json(200, {
-                "statuses": tasklib.STATUSES,
-                "agents": [{"name": n, "role": a["role"]} for n, a in tasklib.AGENTS.items()],
-                "tasks": tasklib.load_tasks(),
-            })
+            tasks = tasklib.load_tasks()
+            agents = [{"name": n, "role": a["role"]} for n, a in tasklib.AGENTS.items()]
+            if any(tasklib.is_human(t) for t in tasks):
+                # The owner's own tasks: never dispatched, waiting on the owner.
+                agents.append({"name": tasklib.HUMAN, "role": "human", "label": "owner"})
+            return self._json(200, {"statuses": tasklib.STATUSES, "agents": agents, "tasks": tasks})
         self._json(404, {"error": "not found"})
 
     def do_POST(self) -> None:

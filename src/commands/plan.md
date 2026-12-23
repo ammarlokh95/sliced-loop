@@ -88,6 +88,11 @@ needed — go straight on.
 > 3. Seed `memory/decisions.md` with the cross-boundary calls you can make now —
 >    auth scheme, error envelope, pagination style, date and money representation.
 >    Leave genuinely open questions under "Open questions" rather than guessing.
+>    An open question that blocks particular tasks (a price, an account, a
+>    choice only the owner can make) also becomes an owner task:
+>    `python3 "{{scripts}}/tasks.py" ask "<title>" --item "<question>" --blocks <IDs>`,
+>    once those tasks exist. The board shows it as waiting on the owner, and
+>    the tasks it blocks go ahead once its boxes are ticked.
 > 4. Cut the scope into **vertical slices**. A slice is one user-visible outcome
 >    that runs through every tree it needs — "a customer can see their past
 >    orders", not "the order model" or "the API layer". Layering horizontally

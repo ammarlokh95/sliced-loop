@@ -26,6 +26,21 @@ string, or one per harness: {"claude": "sonnet", "opencode": "anthropic/…"}.
 each value in the same two forms. A task's own `model:` line outranks both:
 task `model:` → `model_by_size[size]` → `model` (see `model_for_task`).
 
+The plugin's own agents take a model and effort the same way, at the top level:
+
+    "supervisor": {"model": "opus", "effort": "high"},
+    "research":   {"model": "sonnet"}
+
+`agents.py sync` writes them into project-level agent files (see
+`plugin_agents`). Without a block, the plugin's defaults stand.
+
+`"away": {"paid_budget_usd": 1, "allow": ["deploys"]}` tunes away mode: the
+budget for paid live calls while the owner is away, and which of the hard
+limits (AWAY_LIMITS) the owner lifts.
+
+Tasks owned by `human` (IDs `HU-###`) are the owner's: questions and inputs,
+never dispatched. No tree agent can take that name or prefix.
+
 The original two-key form is still read, as a frontend `ui` and a backend
 `service`:
 
@@ -54,7 +69,16 @@ DEFAULTS = {
 ROLES = ("ui", "service")
 SIZES = ("small", "medium", "large")
 # Agents the plugin itself defines; a source tree cannot take these names.
-RESERVED = ("supervisor", "research")
+RESERVED = ("supervisor", "research", "human")
+PLUGIN_AGENTS = ("supervisor", "research")
+# The owner's own tasks: questions and inputs, never dispatched.
+HUMAN = "human"
+HUMAN_PREFIX = "HU"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# What no agent does while the owner is away, unless "away.allow" lifts it.
+AWAY_LIMITS = ("signups", "terms", "submissions", "deploys", "hosted")
+LIMIT_LABELS = {"signups": "sign-ups", "terms": "accepting terms", "submissions": "directory submissions",
+                "deploys": "deploys", "hosted": "changes to hosted services"}
 # What the two original agents default to when a config does not say.
 DEFAULT_AGENTS = {
     "frontend": {"role": "ui", "prefix": "FE"},
@@ -113,7 +137,8 @@ def parse_agents(declared: dict) -> dict[str, dict]:
         if not NAME.match(name):
             raise SystemExit(f"{CONFIG_NAME}: agent name {name!r} must be lowercase letters, digits and dashes")
         if name in RESERVED:
-            raise SystemExit(f"{CONFIG_NAME}: {name!r} is reserved for the plugin's own agent")
+            raise SystemExit(f"{CONFIG_NAME}: {name!r} is reserved" + (
+                " for the owner's own tasks" if name == HUMAN else " for the plugin's own agent"))
         role = spec.get("role") or DEFAULT_AGENTS.get(name, {}).get("role") or "ui"
         if role not in ROLES:
             raise SystemExit(f"{CONFIG_NAME}: {name}.role must be one of {', '.join(ROLES)}, not {role!r}")
@@ -123,6 +148,8 @@ def parse_agents(declared: dict) -> dict[str, dict]:
             taken.add(prefix)
         if not PREFIX.match(prefix):
             raise SystemExit(f"{CONFIG_NAME}: {name}.prefix must be 2-4 capital letters, not {prefix!r}")
+        if prefix == HUMAN_PREFIX:
+            raise SystemExit(f"{CONFIG_NAME}: {name}.prefix {HUMAN_PREFIX!r} is reserved for the owner's own tasks")
         model = spec.get("model") or ""
         if not _model_ok(model):
             raise SystemExit(f"{CONFIG_NAME}: {name}.model must be a model name, or an object "
@@ -158,6 +185,48 @@ def parse_agents(declared: dict) -> dict[str, dict]:
         if p2 == p1 or p2.startswith(p1 + "/"):
             raise SystemExit(f"{CONFIG_NAME}: {n2}'s tree ({p2}) is inside {n1}'s ({p1}) — trees must not nest")
     return agents
+
+
+def plugin_agents(declared: dict) -> dict[str, dict]:
+    """The `supervisor` and `research` blocks, validated: {name: {"model", "effort"}}.
+    Only the agents the config names; an absent one keeps the plugin's defaults."""
+    out = {}
+    for name in PLUGIN_AGENTS:
+        spec = declared.get(name)
+        if spec is None:
+            continue
+        if not isinstance(spec, dict):
+            raise SystemExit(f'{CONFIG_NAME}: "{name}" must be an object, e.g. {{"model": "opus", "effort": "high"}}')
+        unknown = [k for k in spec if k not in ("model", "effort")]
+        if unknown:
+            raise SystemExit(f"{CONFIG_NAME}: {name} takes only model and effort, not {', '.join(unknown)}")
+        model = spec.get("model") or ""
+        if not _model_ok(model):
+            raise SystemExit(f"{CONFIG_NAME}: {name}.model must be a model name, or an object "
+                             f"mapping harnesses to model names")
+        effort = str(spec.get("effort") or "")
+        if effort and effort not in EFFORTS:
+            raise SystemExit(f"{CONFIG_NAME}: {name}.effort must be one of {', '.join(EFFORTS)}, not {effort!r}")
+        if model or effort:
+            out[name] = {"model": model, "effort": effort}
+    return out
+
+
+def away_settings(declared: dict) -> dict:
+    """{"paid_budget_usd": float, "allow": [limits lifted]}, validated."""
+    raw = declared.get("away") or {}
+    if not isinstance(raw, dict):
+        raise SystemExit(f'{CONFIG_NAME}: "away" must be an object, e.g. {{"paid_budget_usd": 1}}')
+    unknown = [k for k in raw if k not in ("paid_budget_usd", "allow")]
+    if unknown:
+        raise SystemExit(f"{CONFIG_NAME}: away takes only paid_budget_usd and allow, not {', '.join(unknown)}")
+    budget = raw.get("paid_budget_usd", 0)
+    if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget < 0:
+        raise SystemExit(f"{CONFIG_NAME}: away.paid_budget_usd must be a number of dollars, 0 or more")
+    allow = raw.get("allow") or []
+    if not isinstance(allow, list) or any(a not in AWAY_LIMITS for a in allow):
+        raise SystemExit(f"{CONFIG_NAME}: away.allow lists limits to lift, from: {', '.join(AWAY_LIMITS)}")
+    return {"paid_budget_usd": float(budget), "allow": list(allow)}
 
 
 def _model_ok(model) -> bool:
@@ -220,6 +289,8 @@ def load(root: Path | None = None) -> dict:
         "workspace": workspace,
         "workspace_path": (root / workspace).resolve(),
         "agents": agents,
+        "plugin_agents": plugin_agents(declared),
+        "away": away_settings(declared),
     }
     # The original keys, for anything still asking for the two classic trees.
     for key in ("frontend", "backend"):

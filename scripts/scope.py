@@ -21,6 +21,10 @@ tool call and how it expects to hear "no".
                           `.env.*.example` (placeholders only, says the brief)
     research  read        <workspace>/   write only <workspace>/research/
 
+While the owner is away (<workspace>/.state/away.json), a tree agent's shell
+commands that deploy or change hosted services are refused too, unless
+"away.allow" in the config lifts that limit (AWAY_COMMANDS).
+
 Which agent is acting comes from the harness when it can say (Claude Code's
 `agent_type`), otherwise from `SLICED_LOOP_AGENT`, which the loop driver sets
 when it launches a specialist as its own headless process. The main thread, the
@@ -48,6 +52,15 @@ RESEARCH = "research"
 # root's list of settings, so a new one reaches it. Real `.env` files stay out.
 ENV_EXAMPLE = re.compile(r"^\.env(\.[A-Za-z0-9_-]+)?\.example$")
 AGENT_ENV = "SLICED_LOOP_AGENT"
+# Commands that act on the world outside the repository, by the away limit
+# that holds them back. Pattern-matched, like every shell check here.
+AWAY_COMMANDS = {
+    "deploys": r"\b(vercel|netlify|fly|flyctl|railway|heroku|wrangler|firebase|amplify|eas|render)\b[^\n;&|]*"
+               r"\b(deploy|publish|up|release|submit|promote)\b|\bnpm\s+publish\b|\bgh\s+release\s+create\b"
+               r"|\bterraform\s+apply\b|\bkubectl\s+(apply|rollout)\b|\bsupabase\s+functions\s+deploy\b",
+    "hosted": r"\bsupabase\s+(db\s+push|link|secrets\s+set|projects\s+create)\b|\bstripe\s+(products|prices|webhooks?)\s+create\b"
+              r"|\b(vercel|netlify)\s+env\s+(add|rm)\b|\bgh\s+(repo|secret)\s+(create|set|edit|delete)\b",
+}
 ROOT_ENVS = ("SLICED_LOOP_ROOT", "CLAUDE_PROJECT_DIR", "GEMINI_PROJECT_DIR")
 
 
@@ -149,11 +162,34 @@ def decide(agent: str, kind: str, root: Path, *, path: str = "",
                             f"If it is wrong, raise it in a task rather than editing it.")
         return None
 
+    if kind == "shell" and command and agent != RESEARCH and (why := away_denial(root, ws, command)):
+        return why
     if kind == "shell" and command and r["shell_deny"]:
         dirs = "|".join(re.escape(d) for d in r["shell_deny"])
         if re.search(rf"(^|[^A-Za-z0-9_.-])\.{{0,2}}/?({dirs})(/|$)", command, re.M):
             names = " or ".join(f"{d}/" for d in r["shell_deny"])
             return f"Out of scope: the {agent} agent must not touch {names}. Command referenced it: {command}"
+    return None
+
+
+def away_denial(root: Path, ws: str, command: str) -> str | None:
+    """While the owner is away, deploys and hosted-service changes wait."""
+    try:
+        info = json.loads((root / ws / ".state" / "away.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    import datetime
+    if info.get("until") and str(info["until"]) < datetime.date.today().isoformat():
+        return None
+    try:
+        allow = set(cfg_module.load(root)["away"]["allow"])
+    except SystemExit:
+        allow = set()
+    for limit, pattern in AWAY_COMMANDS.items():
+        if limit not in allow and re.search(pattern, command, re.I):
+            return (f"Not while the owner is away: {limit} wait for them. Prepare it instead — the exact "
+                    f"command and what it changes — as an owner task (`tasks.py ask`), and carry on with "
+                    f"work that doesn't need it. Blocked: {command}")
     return None
 
 

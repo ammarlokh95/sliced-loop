@@ -32,6 +32,14 @@ it is where the tokens went. So:
 - **Pause.** While a pause is in force (`loop.py --pause`), only dead claims are
   resumed and no review round runs. Once nothing is in flight, the supervisor
   writes the pause report, once.
+- **Usage limit.** While a recorded usage limit is in force, the tick does
+  nothing and advances nothing. Once it resets, each claim the limit
+  interrupted is resumed at once.
+- **The owner's tasks** (`owner: human`) are never dispatched. Once every
+  checkbox in one is ticked, it is marked done; the supervisor is told, and
+  tasks that depend on it unblock.
+- **Away.** While the owner is away, the tick keeps `reports/away-progress.md`
+  current, and the supervisor's digest carries the away rules.
 
 `plan` advances its own snapshot (separate from `tasks.py changes`, which is
 for humans) unless `--peek`.
@@ -45,6 +53,7 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -61,6 +70,9 @@ THREAD_TAIL = 6      # thread lines shown for a task the snapshot has not seen
 # only what is new.
 PHASE = tasklib.state_dir() / "phase.json"
 OPEN = ("ready", "in-progress", "blocked", "review")
+# The last advanced state, so a supervisor session a usage limit cut short can
+# be rewound and its tick re-run after the reset (`rewind`).
+BACKUP = tasklib.state_dir() / "tick.prev.json"
 
 
 # --- reading tasks ----------------------------------------------------------
@@ -132,16 +144,21 @@ def unblockable(t: dict, by_id: dict[str, dict]) -> bool:
 
 
 def dispatch_list(tasks: list[dict], stale_after: int = tasklib.STALE_AFTER_MINUTES) -> list[dict]:
-    """Who to wake now: per agent, a resume of its dead claim, or its next task."""
+    """Who to wake now: per agent, a resume of its dead claim, or its next task.
+    Nobody while a usage limit is in force. A claim whose session the limit
+    ended counts as dead at once, unless that agent still has a session running."""
+    if tasklib.usage_limit():
+        return []
     by_id = {t["id"]: t for t in tasks}
     running = {s["agent"] for s in tasklib.running_sessions()}
+    cut = set(tasklib.interrupted())
     out = []
     for agent in tasklib.OWNERS:
         if agent in running:
             continue
         mine = [t for t in tasks if t["owner"] == agent]
         claims = [t for t in mine if t["status"] == "in-progress"]
-        stale = [t for t in claims if tasklib.claim_liveness(t, stale_after)["stale"]]
+        stale = [t for t in claims if t["id"] in cut or tasklib.claim_liveness(t, stale_after)["stale"]]
         if len(stale) < len(claims):
             continue  # a live claim: busy
         if stale:
@@ -168,6 +185,22 @@ def public(d: dict, harness: str | None) -> dict:
     if harness and d.get("_task"):
         out["model"] = tasklib.model_for_task(d["_task"], harness)
     return out
+
+
+def supervisor_agent(harness: str | None) -> tuple[str, str, str]:
+    """(agent name to spawn, model, effort) for the supervisor in `harness`.
+    With a "supervisor" block in config, `agents.py sync` writes a project-level
+    agent carrying its model, and that is the one to spawn."""
+    import config as cfg_module
+    spec = tasklib.CFG["plugin_agents"].get("supervisor", {})
+    model = cfg_module._pick(spec.get("model"), harness or "")
+    name = "supervisor"
+    if harness == "claude":
+        import agents as agents_mod
+        local = tasklib.ROOT / ".claude" / "agents" / "supervisor.md"
+        if not (local.is_file() and agents_mod.is_generated(local)):
+            name = "sliced-loop:supervisor"
+    return name, model, spec.get("effort", "")
 
 
 def _git(cwd: Path, *args: str) -> str:
@@ -202,11 +235,12 @@ def load_phase() -> list[str]:
 
 
 def phase_end(tasks: list[dict]) -> list[dict]:
-    """Tasks finished since the last phase report, once the board has drained."""
-    if any(t["status"] in OPEN for t in tasks):
+    """Tasks finished since the last phase report, once the board has drained.
+    The owner's open tasks don't hold a phase open; the agents' do."""
+    if any(t["status"] in OPEN and not tasklib.is_human(t) for t in tasks):
         return []
     reported = set(load_phase())
-    return [t for t in tasks if t["status"] == "done" and t["id"] not in reported]
+    return [t for t in tasks if t["status"] == "done" and t["id"] not in reported and not tasklib.is_human(t)]
 
 
 def load_presented() -> dict[str, str]:
@@ -229,6 +263,12 @@ def judgment(tasks: list[dict], changes: list[dict], new_lines: dict[str, list[s
     for t in tasks:
         if seen(t):
             continue  # shown to the supervisor already, unchanged since
+        if tasklib.is_human(t):
+            # The owner's tasks need the supervisor only once answered.
+            if t["status"] == "done" and t["id"] in changed:
+                reasons.append(f"{t['id']} [human] answered by the owner")
+                focus[t["id"]] = "answered"
+            continue
         if t["status"] == "review":
             reasons.append(f"{t['id']} [{t['owner']}] awaits acceptance")
             focus[t["id"]] = "review"
@@ -270,7 +310,8 @@ def digest(tasks: list[dict], new_lines: dict[str, list[str]]) -> str:
         wanted = {"review": ["Acceptance criteria"],
                   "proposed": ["Goal", "Acceptance criteria", "Contract"],
                   "triage": ["Goal"],
-                  "question": []}[t["why"]]
+                  "question": [],
+                  "answered": ["For the owner"]}[t["why"]]
         for name in wanted:
             lines = section(t["body"], name)
             if lines:
@@ -309,6 +350,99 @@ def pause_digest(tasks: list[dict], since: str) -> str:
     return "\n".join(lines if open_ else lines[:1] + ["No open tasks."])
 
 
+def away_digest(info: dict) -> str:
+    budget, spent, left = tasklib.budget_left()
+    limits = tasklib.away_limits()
+    return "\n".join([
+        f"### Away — the owner is away since {info.get('since', '?')}"
+        + (f" until {info['until']}" if info.get("until") else ""),
+        f"Paid live calls: ${spent:.2f} of ${budget:.2f} spent (${max(left, 0):.2f} left).",
+        "Hard limits in force: " + (tasklib.away_limit_text() if limits else "none (all lifted in config)") + ".",
+        "Follow the away rules in your instructions: easy-to-undo decisions, logged.",
+    ])
+
+
+def backup() -> None:
+    """Keep the state this tick is about to advance, for `rewind`."""
+    saved = {}
+    for path in (SNAPSHOT, PRESENTED, PHASE):
+        try:
+            saved[path.name] = path.read_text(encoding="utf-8")
+        except OSError:
+            saved[path.name] = None
+    BACKUP.parent.mkdir(parents=True, exist_ok=True)
+    BACKUP.write_text(json.dumps(saved), encoding="utf-8")
+
+
+def rewind() -> bool:
+    """Undo the last advance: a supervisor session that a usage limit cut short
+    is re-run on the same digest once it resets."""
+    try:
+        saved = json.loads(BACKUP.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    for path in (SNAPSHOT, PRESENTED, PHASE):
+        text = saved.get(path.name)
+        if text is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_text(text, encoding="utf-8")
+    BACKUP.unlink(missing_ok=True)
+    return True
+
+
+def away_report(tasks: list[dict], info: dict) -> Path | None:
+    """reports/away-progress.md: short enough to read on a phone. Rewritten
+    only when something in it changed."""
+    since = str(info.get("since", ""))
+    day = since[:10]
+    rows = lambda ts: [f"- {t['id']} {t['title']}" for t in tasklib.by_priority(ts)]  # noqa: E731
+    agents = [t for t in tasks if not tasklib.is_human(t)]
+    done = [t for t in agents if t["status"] == "done" and t["updated"] >= day]
+    working = [t for t in agents if t["status"] == "in-progress"]
+    blocked = [t for t in agents if t["status"] == "blocked"]
+    review = [t for t in agents if t["status"] == "review"]
+    budget, spent, _ = tasklib.budget_left()
+    decisions = tasklib.WORKSPACE / "reports" / "decisions-while-away.md"
+    n_dec = len(re.findall(r"^## ", decisions.read_text(encoding="utf-8"), re.M)) if decisions.is_file() else 0
+    body = [f"Away since {since}" + (f" until {info['until']}" if info.get("until") else "")
+            + f" · paid calls ${spent:.2f} of ${budget:.2f}"]
+    if (lim := tasklib.usage_limit()):
+        body.append(f"Paused by a usage limit until {lim['until_text']}; it resumes by itself.")
+    body += ["", f"## Done since you left ({len(done)})", *(rows(done) or ["- nothing yet"])]
+    if working or review:
+        body += ["", "## Underway", *rows(working), *[f"{r} (awaiting acceptance)" for r in rows(review)]]
+    if blocked:
+        body += ["", "## Blocked"]
+        body += [f"- {t['id']} {t['title']} — on {', '.join(t['depends_on']) or 'a question in its thread'}"
+                 for t in tasklib.by_priority(blocked)]
+    waiting = tasklib.human_waiting(tasks)
+    body += ["", f"## Waiting on you ({len(waiting)})"]
+    if not waiting:
+        body.append("- nothing")
+    for t in waiting:
+        items = tasklib.checklist(t)
+        open_ = [x for ticked, x in items if not ticked]
+        body.append(f"- **{t['id']}** {t['title']}" + (f" — {len(open_)} of {len(items)} open" if items else "")
+                    + f" ({tasklib.tasks_dir().name}/{t['file']})")
+        body += [f"  - [ ] {x}" for x in open_[:8]]
+        cmds = re.findall(r"```[a-z]*\n(.*?)```", t["body"], re.S)
+        body += [f"  - run: `{c.strip()}`" for c in cmds[:3] if "\n" not in c.strip()]
+    body += ["", f"## Decisions made for you ({n_dec})",
+             "See decisions-while-away.md: what was chosen, and how to undo it." if n_dec else "- none"]
+    text = "\n".join(body) + "\n"
+    path = tasklib.WORKSPACE / "reports" / "away-progress.md"
+    try:
+        old = path.read_text(encoding="utf-8").split("\n", 2)[2]
+    except (OSError, IndexError):
+        old = None
+    if old == text:
+        return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tasklib._write_atomic(path, f"# Away progress — {time.strftime('%Y-%m-%d %H:%M')}\n\n{text}")
+    return path
+
+
 def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
          advance: bool | None = None) -> dict:
     """`peek`: change nothing. Otherwise mechanical moves are made, and the
@@ -317,6 +451,13 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
     advance = (not peek) if advance is None else advance
     if not peek:
         tasklib.record_version()  # usage.py groups sessions by the version that ran them
+        tasklib.reap_sessions()   # a detached session that ended on a usage limit records it
+    if (lim := tasklib.usage_limit()):
+        # Nothing runs until the reset, and nothing advances: what changed is
+        # still new for the first tick after it.
+        return {"notices": [], "first_run": False, "changes": [], "auto": [], "dispatch": [],
+                "supervisor": [], "mode": "limited", "limit": lim, "digest": "", "away": tasklib.away(),
+                "waiting_on_human": [], "waiting_on_owner": [], "quiet": True}
     tasks = tasklib.load_tasks()
     previous = load_snapshot()
     first_run = previous is None
@@ -346,8 +487,18 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
                             "title": was["title"]})
 
     # Mechanical moves: nothing here needs judgment.
-    by_id = {t["id"]: t for t in tasks}
     auto = []
+    # The owner's tasks first: one fully ticked is done, and what waits on it
+    # unblocks in the same tick.
+    for t in tasks:
+        items = tasklib.checklist(t) if tasklib.is_human(t) and t["status"] != "done" else []
+        if items and all(ticked for ticked, _ in items):
+            auto.append({"id": t["id"], "owner": t["owner"], "from": t["status"], "to": "done",
+                         "why": f"the owner ticked all {len(items)} item(s)"})
+            t["status"] = "done"  # for the unblocking below, in peek too
+            if not peek:
+                tasklib.set_status(t["id"], "done", f"loop: all {len(items)} item(s) ticked — done")
+    by_id = {t["id"]: t for t in tasks}
     for t in tasks:
         if unblockable(t, by_id):
             auto.append({"id": t["id"], "owner": t["owner"], "from": "blocked", "to": "ready",
@@ -385,7 +536,13 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
                 PHASE.parent.mkdir(parents=True, exist_ok=True)
                 PHASE.write_text(json.dumps({"done": sorted(load_phase() + [t["id"] for t in finished])}),
                                  encoding="utf-8")
+    away = tasklib.away()
+    if away and reasons:
+        extra = "\n\n".join(x for x in (extra, away_digest(away)) if x)
+    if away and not peek:
+        away_report(tasks, away)
     if advance and not peek:
+        backup()
         save_snapshot(tasks)
         if reasons:
             shown = load_presented()
@@ -414,6 +571,8 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
         "mode": mode,
         "digest": body if reasons else "",
         "waiting_on_human": [t["id"] for t in tasks if tasklib.needs_access(t)],
+        "waiting_on_owner": [t["id"] for t in tasklib.human_waiting(tasks)],
+        "away": away,
         "quiet": mode == "paused" or not (first_run or changes or auto or dispatch or reasons),
     }
 
@@ -423,6 +582,14 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
 def render(p: dict, harness: str | None = None) -> str:
     out = list(p.get("notices", []))
     mode = p.get("mode", "")
+    if mode == "limited":
+        lim = p["limit"]
+        out.append(f"LIMITED  a usage limit is in force until {lim['until_text']} — end the tick; "
+                   f"the first tick after it resumes the interrupted work")
+        return "\n".join(out)
+    if (away := p.get("away")):
+        out.append(f"AWAY     the owner is away" + (f" until {away['until']}" if away.get("until") else "")
+                   + " — reports/away-progress.md is kept current")
     if mode == "pausing":
         out.append("PAUSING  finishing in-flight work; nothing new is dispatched, no review round runs")
     elif mode == "paused":
@@ -437,7 +604,10 @@ def render(p: dict, harness: str | None = None) -> str:
     for a in p["auto"]:
         out.append(f"AUTO     {a['id']} [{a['owner']}] {a['from']} -> {a['to']}: {a['why']}")
     if p["supervisor"]:
-        out.append("SUPERVISOR needed:")
+        name, model, effort = supervisor_agent(harness)
+        how = ", ".join(x for x in (f"model {model}" if model else "", f"effort {effort}" if effort else "") if x)
+        out.append(f"SUPERVISOR needed — spawn `{name}`{f' ({how})' if how else ''}:" if harness
+                   else "SUPERVISOR needed:")
         out += [f"  - {r}" for r in p["supervisor"]]
     else:
         out.append("SUPERVISOR not needed this tick")
@@ -445,6 +615,8 @@ def render(p: dict, harness: str | None = None) -> str:
         out.append(dispatch_line(d, harness))
     if p["waiting_on_human"]:
         out.append(f"WAITING  on a human for access: {', '.join(p['waiting_on_human'])}")
+    if p.get("waiting_on_owner"):
+        out.append(f"OWNER    the owner's open tasks: {', '.join(p['waiting_on_owner'])}")
     if p["digest"]:
         out.append("\nDIGEST — the tasks the supervisor needs, with only what it needs:\n")
         out.append(p["digest"])
@@ -454,6 +626,14 @@ def render(p: dict, harness: str | None = None) -> str:
             prompt = "pause" if mode == "pause-report" else "tick"
             out.append(build.body_for("prompts", prompt, harness, absolute=True).strip())
     return "\n".join(out)
+
+
+def consume(dispatch: list[dict]) -> None:
+    """A resume listed to an in-session dispatcher counts as sent: it is not
+    owed again because a usage limit interrupted it."""
+    for d in dispatch:
+        if d["resume"]:
+            tasklib.resumed(d["task"])
 
 
 def main() -> int:
@@ -470,12 +650,15 @@ def main() -> int:
 
     if args.cmd == "next":
         d = dispatch_list(tasklib.load_tasks())
+        consume(d)
         if args.json:
             print(json.dumps([public(x, args.harness) for x in d]))
         else:
             print("\n".join(dispatch_line(x, args.harness) for x in d) or "nothing to dispatch")
         return 0
     p = plan(peek=args.peek)
+    if not args.peek:
+        consume(p["dispatch"])
     if args.json:
         p = {**p, "dispatch": [public(x, args.harness) for x in p["dispatch"]]}
     print(json.dumps(p, indent=2) if args.json else render(p, args.harness))

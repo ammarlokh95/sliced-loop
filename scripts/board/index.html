@@ -12,7 +12,7 @@
     --accent: #3b62d9;
     --proposed: #8a93a3;  --ready: #3b62d9;     --in-progress: #7a4ad6;
     --blocked: #c2661a;   --review: #128a7d;    --done: #2f8f4e;
-    --fe: #3b62d9;        --be: #b0721f;
+    --fe: #3b62d9;        --be: #b0721f;        --hu: #a3389b;
     --p0: #c8372d;        --p1: #c2661a;
   }
   @media (prefers-color-scheme: dark) {
@@ -23,7 +23,7 @@
       --accent: #7b9bff;
       --proposed: #6b7686; --ready: #7b9bff;    --in-progress: #b18cf0;
       --blocked: #e0913f;  --review: #3bbcae;   --done: #57c07a;
-      --fe: #7b9bff;       --be: #e0b155;
+      --fe: #7b9bff;       --be: #e0b155;       --hu: #e07ad6;
       --p0: #ef6a5f;       --p1: #e0913f;
     }
   }
@@ -169,7 +169,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 // Cards take their owner's role colour: services one hue, UIs the other.
 const ownerVar = (o) =>
-  (state.agents.find((a) => a.name === o)?.role === "service" ? "var(--be)" : "var(--fe)");
+  ({ service: "var(--be)", human: "var(--hu)" }[state.agents.find((a) => a.name === o)?.role] ?? "var(--fe)");
 
 // One filter per agent, rebuilt when the roster changes.
 let filterKey = "";
@@ -232,7 +232,8 @@ function card(t) {
     </div>
     <div class="title">${esc(t.title)}</div>
     <div class="meta">
-      ${t.owner ? `<span class="tag">${esc(t.owner)}</span>` : ""}
+      ${t.owner === "human" ? `<span class="tag">${t.status === "done" ? "owner" : "waiting on you"}</span>`
+        : t.owner ? `<span class="tag">${esc(t.owner)}</span>` : ""}
       ${deps}
       ${t.updated ? `<span>${esc(t.updated)}</span>` : ""}
     </div>
