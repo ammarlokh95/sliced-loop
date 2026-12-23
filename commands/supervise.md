@@ -61,7 +61,11 @@ supervisor to look around.
 
 If it printed **`SUPERVISOR needed`**, spawn the agent that line names
 (`supervisor` when the project configures its model, which its agent file
-carries; otherwise the plugin's own). Pass it
+carries; otherwise the plugin's own).
+Pass the line's model as the Agent tool's `model`, when it names one: the
+project can run some of the supervisor's jobs (`jobs:` on the line) on a
+smaller model than its agent file's.
+Pass it
 everything from `DIGEST` to the end of the output, verbatim: the digest of the
 tasks it must decide, and its instructions for the tick. Don't add files or
 summaries of your own. The digest is what keeps its session small.

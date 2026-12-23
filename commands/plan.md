@@ -68,7 +68,7 @@ needed — go straight on.
 
 ## 3. Hand it to the supervisor
 
-Spawn the `sliced-loop:supervisor` agent with the brief and this instruction:
+Spawn the `supervisor` agent (the project's own `supervisor` if `.claude/agents/supervisor.md` exists, since it carries the model set in `.sliced-loop.json`; otherwise `sliced-loop:supervisor`) with the brief and this instruction:
 
 > Plan this project's initial scope.
 >

@@ -3,6 +3,36 @@
 Notable changes to sliced-loop, newest first. Versions follow
 `.claude-plugin/plugin.json`.
 
+## 1.5.1 — 2026-12-22
+
+Run each of the supervisor's jobs on the model it needs.
+
+### Added
+
+- **`model_by_job`** in the `supervisor` block maps the supervisor's jobs
+  (`review`, `triage`, `question`, `answered`, `phase-end`, `pause`) to models,
+  in the same two forms as `model`:
+
+  ```json
+  "supervisor": {"model": "opus", "effort": "high",
+                 "model_by_job": {"review": "sonnet", "phase-end": "sonnet", "pause": "sonnet"}}
+  ```
+
+  The tick knows the jobs before it starts the supervisor. A job's model is
+  used only when every job in that session maps to the same one; a mix, or a
+  job with none, runs on `model`. Planning always does. Work that ran on a
+  stronger model (its own `model:` line, or size `large`) is reviewed as
+  `review-critical`, which no job model covers, so it gets the strong reviewer.
+  The loop passes the model on the command line and logs it; `supervise`
+  passes it to Claude Code's Agent tool. `tick.py plan` prints the jobs and the
+  model on its `SUPERVISOR needed` line.
+
+### Fixed
+
+- **`plan` and `research` ignored the configured model on Claude Code.** They
+  always spawned the plugin's `sliced-loop:supervisor` / `sliced-loop:research`.
+  They now spawn the project's own copy when `agents.py sync` wrote one.
+
 ## 1.5.0 — 2026-12-22
 
 Choose the model per task and for the supervisor; wait out usage limits and

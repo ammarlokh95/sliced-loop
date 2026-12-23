@@ -238,7 +238,10 @@ def cmd_list(cfg: dict) -> int:
         if not spec:
             return "plugin default model"
         m = spec["model"] if isinstance(spec["model"], str) else json.dumps(spec["model"])
-        return ", ".join(x for x in (f"model {m}" if m else "", f"effort {spec['effort']}" if spec["effort"] else "") if x)
+        jobs = ", ".join(f"{j}: {v if isinstance(v, str) else json.dumps(v)}"
+                         for j, v in spec.get("model_by_job", {}).items())
+        return ", ".join(x for x in (f"model {m}" if m else "", f"effort {spec['effort']}" if spec["effort"] else "",
+                                     f"by job {jobs}" if jobs else "") if x)
     print(f"\nplugin agents: supervisor (plans, accepts; reads everything; {own('supervisor')}), "
           f"research (answers questions; writes {cfg['workspace']}/research/; {own('research')})")
     print(f"a ui agent consumes contracts; a service publishes its own in capabilities/<name>/. "

@@ -539,7 +539,31 @@ It runs on `sonnet` at high effort unless the config says otherwise:
 ```
 
 `model` takes a name or one per harness. `effort` is `low`, `medium`, `high`,
-`xhigh` or `max` (Claude Code and Codex). `agents.py sync` writes a
+`xhigh` or `max` (Claude Code and Codex).
+
+Not every job needs the strong model. Planning, answering the agents'
+questions and triage shape the project; checking routine work and writing a
+phase report mostly don't. `model_by_job` runs those on a smaller one:
+
+```json
+"supervisor": { "model": "opus", "effort": "high",
+                "model_by_job": { "review": "sonnet", "phase-end": "sonnet", "pause": "sonnet" } }
+```
+
+The jobs are `review`, `triage`, `question`, `answered` (your answers on an
+owner task), `phase-end` and `pause`. Each tick knows its jobs before it starts
+the supervisor, so there's no handover cost:
+- a job's model is used only when every job in that session maps to the same
+  one. A tick mixing a review with a question runs on `model`.
+- work that ran on a stronger model (its own `model:` line, or size `large`)
+  is reviewed on `model` whatever `review` says.
+- `plan` always runs on `model`.
+
+The loop and Claude Code chat sessions apply job models. In an OpenCode or
+Codex chat, the supervisor runs on its agent file's `model`.
+
+`usage compare` before and after shows whether the send-back rate moved
+against the tokens saved. `agents.py sync` writes a
 project-level copy of the agent carrying them, so the model applies whether
 the loop starts the supervisor or a chat session does. The headless loop also
 passes them on the command line. Remove the block, sync, and the plugin's own
