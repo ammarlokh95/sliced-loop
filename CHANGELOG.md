@@ -3,7 +3,7 @@
 Notable changes to sliced-loop, newest first. Versions follow
 `.claude-plugin/plugin.json`.
 
-## 1.5.0 — unreleased
+## 1.5.0 — 2026-12-22
 
 Choose the model per task and for the supervisor; wait out usage limits and
 resume by itself; and keep working sensibly while the owner is away, with the
