@@ -76,10 +76,11 @@ def default_command(harness: str, root: Path, agent: str | None) -> list[str]:
 
 
 def command_for(harness: str, root: Path, agent: str | None, prompt: str,
-                native: bool = False, task: str | None = None) -> list[str]:
+                native: bool = False, task: str | None = None, model: str = "") -> list[str]:
     """The headless command for `agent` (None: a bare session). `native`: the
     harness loads the agent's brief itself from its name. `task`: the task it
-    runs, whose `model:` or size can pick the model."""
+    runs, whose `model:` or size can pick the model. `model`: use this one
+    instead (the supervisor's model for this tick's jobs)."""
     try:
         declared = json.loads((root / cfg_module.CONFIG_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -91,7 +92,7 @@ def command_for(harness: str, root: Path, agent: str | None, prompt: str,
     # The task's model (its `model:`, else the agent's model for its size, else
     # the agent's own), unless a custom command already names one. The
     # supervisor and research take theirs from their config blocks.
-    model = model_for(harness, agent, task)
+    model = model or model_for(harness, agent, task)
     effort = effort_for(harness, agent)
     if (model or effort) and not custom:
         at = template.index("{prompt}")
@@ -215,9 +216,9 @@ def live_claim(agent: str) -> dict | None:
 # --- main -------------------------------------------------------------------
 
 def launch(harness: str, agent: str, prompt: str, *, wait: bool, label: str,
-           native_agent: bool, quiet: bool = False, task: str | None = None) -> int:
+           native_agent: bool, quiet: bool = False, task: str | None = None, model: str = "") -> int:
     root = tasklib.ROOT
-    argv = command_for(harness, root, agent, prompt, native=native_agent, task=task)
+    argv = command_for(harness, root, agent, prompt, native=native_agent, task=task, model=model)
     if not shutil.which(argv[0]):
         raise SystemExit(f"{argv[0]} is not on PATH — is {harness} installed?")
 
@@ -255,13 +256,14 @@ def run_task(harness: str, agent: str, task: str, resume: bool = False) -> tuple
     return code, last_line(agent, task)
 
 
-def run_supervisor(harness: str, tick_text: str) -> tuple[int, str]:
-    """One supervisor session on this tick's digest."""
+def run_supervisor(harness: str, tick_text: str, model: str = "") -> tuple[int, str]:
+    """One supervisor session on this tick's digest, on `model` if given (the
+    model `model_by_job` picks for its jobs), else the supervisor's own."""
     native = is_native(harness, "supervisor")
     brief = "" if native else ("You are the `supervisor` agent. Your brief:\n\n"
                                + build.brief_for("supervisor", harness).strip() + "\n\n---\n\n")
     code = launch(harness, "supervisor", brief + tick_text, wait=True, label="tick",
-                  native_agent=native, quiet=True)
+                  native_agent=native, quiet=True, model=model)
     return code, last_line("supervisor", "tick")
 
 

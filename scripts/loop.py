@@ -132,8 +132,10 @@ def tick(harness: str) -> tuple[bool | None, str, bool]:
     if plan["mode"] == "pausing":
         lines.append("pausing — waiting for in-flight work to finish")
     if plan["supervisor"]:
-        code, last = dispatch.run_supervisor(harness, tickmod.render(plan, harness))
-        lines.append(f"supervisor ({'; '.join(plan['supervisor'])}) exit {code}" + (f": {last}" if last else ""))
+        _, model, _ = tickmod.supervisor_agent(harness, plan["jobs"])
+        code, last = dispatch.run_supervisor(harness, tickmod.render(plan, harness), model=model)
+        lines.append(f"supervisor{f' [{model}]' if model else ''} ({'; '.join(plan['supervisor'])}) exit {code}"
+                     + (f": {last}" if last else ""))
         hit, until, why = dispatch.limit_hit("supervisor", "tick")
         if hit:
             # Cut short: rewind, so the tick after the reset shows it the same digest.

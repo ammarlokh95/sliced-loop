@@ -103,9 +103,12 @@ def _cmd(h: str, name: str) -> str:
 
 def _spawn(h: str, name: str) -> str:
     # Claude Code namespaces a plugin's own agents; tree agents are project
-    # agents and keep their bare names.
+    # agents and keep their bare names. A project that sets a plugin agent's
+    # model has a project-level copy under the bare name: that one carries it.
     if h == "claude" and name in PLUGIN_AGENTS:
-        name = f"{PREFIX}:{name}"
+        return (f"spawn the `{name}` agent (the project's own `{name}` if `.claude/agents/{name}.md` "
+                f"exists, since it carries the model set in `.sliced-loop.json`; otherwise "
+                f"`{PREFIX}:{name}`)")
     return {
         "claude":   f"spawn the `{name}` agent",
         "opencode": f"spawn the `{name}` subagent (the task tool, `subagent_type: {name}`)",

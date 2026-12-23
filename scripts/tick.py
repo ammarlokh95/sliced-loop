@@ -187,13 +187,37 @@ def public(d: dict, harness: str | None) -> dict:
     return out
 
 
-def supervisor_agent(harness: str | None) -> tuple[str, str, str]:
+JOB_OF = {"review": "review", "proposed": "triage", "triage": "triage", "question": "question",
+          "answered": "answered"}
+
+
+def jobs_for(focus: list[dict], mode: str) -> list[str]:
+    """What this supervisor session is for, as `model_by_job` names it. Work
+    that ran on a stronger model — its own `model:` line, or size large — is
+    reviewed as `review-critical`, which no job model covers: it gets the
+    supervisor's own model."""
+    import config as cfg_module
+    jobs = set()
+    for t in focus:
+        job = JOB_OF[t["why"]]
+        if job == "review" and (t.get("model") or cfg_module.task_size(t) == "large"):
+            job = "review-critical"
+        jobs.add(job)
+    if mode == "phase-end":
+        jobs.add("phase-end")
+    elif mode == "pause-report":
+        jobs.add("pause")
+    return sorted(jobs)
+
+
+def supervisor_agent(harness: str | None, jobs: list[str] | None = None) -> tuple[str, str, str]:
     """(agent name to spawn, model, effort) for the supervisor in `harness`.
     With a "supervisor" block in config, `agents.py sync` writes a project-level
-    agent carrying its model, and that is the one to spawn."""
+    agent carrying its model, and that is the one to spawn. `jobs` can pick
+    another model through `model_by_job`."""
     import config as cfg_module
     spec = tasklib.CFG["plugin_agents"].get("supervisor", {})
-    model = cfg_module._pick(spec.get("model"), harness or "")
+    model = cfg_module.supervisor_model(spec, harness or "", jobs or [])
     name = "supervisor"
     if harness == "claude":
         import agents as agents_mod
@@ -570,6 +594,7 @@ def plan(peek: bool = False, stale_after: int = tasklib.STALE_AFTER_MINUTES,
         "supervisor": reasons,
         "mode": mode,
         "digest": body if reasons else "",
+        "jobs": jobs_for(focus, mode) if reasons else [],
         "waiting_on_human": [t["id"] for t in tasks if tasklib.needs_access(t)],
         "waiting_on_owner": [t["id"] for t in tasklib.human_waiting(tasks)],
         "away": away,
@@ -604,8 +629,10 @@ def render(p: dict, harness: str | None = None) -> str:
     for a in p["auto"]:
         out.append(f"AUTO     {a['id']} [{a['owner']}] {a['from']} -> {a['to']}: {a['why']}")
     if p["supervisor"]:
-        name, model, effort = supervisor_agent(harness)
+        name, model, effort = supervisor_agent(harness, p.get("jobs"))
         how = ", ".join(x for x in (f"model {model}" if model else "", f"effort {effort}" if effort else "") if x)
+        if p.get("jobs"):
+            how += f"{'; ' if how else ''}jobs: {', '.join(p['jobs'])}"
         out.append(f"SUPERVISOR needed — spawn `{name}`{f' ({how})' if how else ''}:" if harness
                    else "SUPERVISOR needed:")
         out += [f"  - {r}" for r in p["supervisor"]]

@@ -55,6 +55,37 @@ class ConfigValidation(unittest.TestCase):
         self.assertIn("owner's own tasks", str(e.exception))
 
 
+class SupervisorByJob(unittest.TestCase):
+    SPEC = {"model": "opus", "effort": "high",
+            "model_by_job": {"review": "sonnet", "phase-end": "sonnet", "pause": {"claude": "haiku"}}}
+
+    def pick(self, *jobs, harness="claude"):
+        return config.supervisor_model(self.SPEC, harness, list(jobs))
+
+    def test_one_job_with_a_model(self):
+        self.assertEqual(self.pick("review"), "sonnet")
+        self.assertEqual(self.pick("review", "phase-end"), "sonnet")  # same model: fine
+        self.assertEqual(self.pick("pause"), "haiku")
+
+    def test_anything_else_gets_the_main_model(self):
+        self.assertEqual(self.pick("question"), "opus")
+        self.assertEqual(self.pick("review", "question"), "opus")
+        self.assertEqual(self.pick("review", "pause"), "opus")  # two different job models
+        self.assertEqual(self.pick("review-critical"), "opus")
+        self.assertEqual(self.pick(), "opus")
+        self.assertEqual(self.pick("pause", harness="gemini"), "opus")  # no entry for that harness
+
+    def test_validation(self):
+        got = config.plugin_agents({"supervisor": self.SPEC})
+        self.assertEqual(got["supervisor"]["model_by_job"]["review"], "sonnet")
+        for bad in ({"model_by_job": {"plan": "sonnet"}}, {"model_by_job": {"review": ""}},
+                    {"model_by_job": ["sonnet"]}):
+            with self.assertRaises(SystemExit):
+                config.plugin_agents({"supervisor": bad})
+        with self.assertRaises(SystemExit):
+            config.plugin_agents({"research": {"model_by_job": {"review": "sonnet"}}})
+
+
 class LimitParsing(unittest.TestCase):
     """tasklib's parser, against a fixed 'now' of 2026-12-22 15:00 local time."""
 
@@ -176,6 +207,46 @@ class SupervisorModel(Project):
                         "print(dispatch.command_for('claude', tasklib.ROOT, 'supervisor', 'P', native=True))")
         self.assertIn("'sliced-loop:supervisor'", out)
         self.assertNotIn("--model", out)
+
+
+class SupervisorJobs(Project):
+    CONFIG = {**Project.CONFIG, "supervisor": {"model": "opus", "model_by_job": {"review": "sonnet"}}}
+
+    def plan_json(self):
+        return json.loads(self.py("tick.py", "plan", "--json"))
+
+    def line(self):
+        return next(l for l in self.py("tick.py", "plan", "--harness", "claude").splitlines()
+                    if l.startswith("SUPERVISOR"))
+
+    def test_routine_review_on_the_job_model(self):
+        self.task("BE-001", "review")
+        self.assertIn("model sonnet; jobs: review", self.line())
+
+    def test_critical_review_on_the_main_model(self):
+        self.task("BE-001", "review", body="")
+        f = next(self.tasks.glob("BE-001-*.md"))
+        f.write_text(f.read_text().replace("priority: P1", "priority: P1\nsize: large"))
+        self.assertIn("model opus; jobs: review-critical", self.line())
+
+    def test_mixed_tick_on_the_main_model(self):
+        self.task("BE-001", "review")
+        self.task("BE-003", "proposed")
+        self.assertIn("model opus; jobs: review, triage", self.line())
+
+    def test_loop_passes_it(self):
+        self.task("BE-001", "review")
+        out = self.code("import dispatch, tasklib, tick\n"
+                        "p = tick.plan(peek=True)\n"
+                        "_, m, _ = tick.supervisor_agent('claude', p['jobs'])\n"
+                        "print(dispatch.command_for('claude', tasklib.ROOT, 'supervisor', 'P', native=True, model=m))")
+        self.assertIn("'--model', 'sonnet'", out)
+
+    def test_plan_spawns_the_project_copy(self):
+        sys.path.insert(0, str(SCRIPTS))
+        import build
+        text = build.body_for("commands", "plan", "claude")
+        self.assertIn("the project's own `supervisor` if `.claude/agents/supervisor.md`", text)
 
 
 class UsageLimit(Project):

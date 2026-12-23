@@ -28,11 +28,14 @@ task `model:` → `model_by_size[size]` → `model` (see `model_for_task`).
 
 The plugin's own agents take a model and effort the same way, at the top level:
 
-    "supervisor": {"model": "opus", "effort": "high"},
+    "supervisor": {"model": "opus", "effort": "high",
+                   "model_by_job": {"review": "sonnet", "phase-end": "sonnet"}},
     "research":   {"model": "sonnet"}
 
 `agents.py sync` writes them into project-level agent files (see
 `plugin_agents`). Without a block, the plugin's defaults stand.
+`model_by_job` (supervisor only) runs some of its jobs on another model; see
+`supervisor_model`.
 
 `"away": {"paid_budget_usd": 1, "allow": ["deploys"]}` tunes away mode: the
 budget for paid live calls while the owner is away, and which of the hard
@@ -75,6 +78,9 @@ PLUGIN_AGENTS = ("supervisor", "research")
 HUMAN = "human"
 HUMAN_PREFIX = "HU"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# Why a tick calls the supervisor. `model_by_job` can run each on its own model;
+# planning, and anything not named, runs on the supervisor's `model`.
+JOBS = ("review", "triage", "question", "answered", "phase-end", "pause")
 # What no agent does while the owner is away, unless "away.allow" lifts it.
 AWAY_LIMITS = ("signups", "terms", "submissions", "deploys", "hosted")
 LIMIT_LABELS = {"signups": "sign-ups", "terms": "accepting terms", "submissions": "directory submissions",
@@ -197,9 +203,19 @@ def plugin_agents(declared: dict) -> dict[str, dict]:
             continue
         if not isinstance(spec, dict):
             raise SystemExit(f'{CONFIG_NAME}: "{name}" must be an object, e.g. {{"model": "opus", "effort": "high"}}')
-        unknown = [k for k in spec if k not in ("model", "effort")]
+        keys = ("model", "effort", "model_by_job") if name == "supervisor" else ("model", "effort")
+        unknown = [k for k in spec if k not in keys]
         if unknown:
-            raise SystemExit(f"{CONFIG_NAME}: {name} takes only model and effort, not {', '.join(unknown)}")
+            raise SystemExit(f"{CONFIG_NAME}: {name} takes only {', '.join(keys)}, not {', '.join(unknown)}")
+        by_job = spec.get("model_by_job") or {}
+        if not isinstance(by_job, dict):
+            raise SystemExit(f"{CONFIG_NAME}: {name}.model_by_job must map jobs ({', '.join(JOBS)}) to models")
+        for job, m in by_job.items():
+            if job not in JOBS:
+                raise SystemExit(f"{CONFIG_NAME}: {name}.model_by_job has {job!r} — jobs are {', '.join(JOBS)}")
+            if not m or not _model_ok(m):
+                raise SystemExit(f"{CONFIG_NAME}: {name}.model_by_job.{job} must be a model name, or an object "
+                                 f"mapping harnesses to model names")
         model = spec.get("model") or ""
         if not _model_ok(model):
             raise SystemExit(f"{CONFIG_NAME}: {name}.model must be a model name, or an object "
@@ -207,9 +223,22 @@ def plugin_agents(declared: dict) -> dict[str, dict]:
         effort = str(spec.get("effort") or "")
         if effort and effort not in EFFORTS:
             raise SystemExit(f"{CONFIG_NAME}: {name}.effort must be one of {', '.join(EFFORTS)}, not {effort!r}")
-        if model or effort:
-            out[name] = {"model": model, "effort": effort}
+        if model or effort or by_job:
+            out[name] = {"model": model, "effort": effort, **({"model_by_job": dict(by_job)} if by_job else {})}
     return out
+
+
+def supervisor_model(spec: dict, harness: str, jobs: list[str]) -> str:
+    """The model for one supervisor session doing `jobs`. A job's own model is
+    used only when every job in the session maps to that same model; a session
+    mixing jobs, or holding any job without one (a "review-critical", say),
+    runs on the supervisor's `model`. So a cheap model never takes a job it
+    wasn't given. '' means the agent's default."""
+    by_job = spec.get("model_by_job") or {}
+    picked = {_pick(by_job.get(j), harness) for j in jobs} if jobs else {""}
+    if len(picked) == 1 and (only := picked.pop()):
+        return only
+    return _pick(spec.get("model"), harness)
 
 
 def away_settings(declared: dict) -> dict:
